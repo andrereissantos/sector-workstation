@@ -17,6 +17,7 @@ constexpr std::array<int, kNumStrips> kFactoryFaderCcs = {73, 75, 79, 72, 80, 81
 constexpr int64_t kBootSplashDurationMs = 1500;
 constexpr int64_t kDoubleStopPanicWindowMs = 450;
 constexpr uint32_t kReconnectCheckIntervalTicks = 45; // ~1.5 s at 30 Hz
+constexpr int kMaxLedSysExPerTick = 3; // Pace SysEx bursts so KeyLab RX buffer never overflows
 
 // DAW port note numbers (Mackie Control / Arturia KeyLab MkII DAW mapping)
 constexpr int kDawRecBase = 0x00;    // 0..7
@@ -114,6 +115,7 @@ void KeyLabBridge::start() {
     timerTickCount_ = 0;
     lastStopPressMs_ = 0;
     lastHuiZone_ = -1;
+    postBootResyncDone_ = false;
 
     sendLcdIfDirty("SECTOR", "WORKSTATION");
     startTimeMs_ = juce::Time::currentTimeMillis();
@@ -270,14 +272,18 @@ void KeyLabBridge::handleDawPortMessage(const juce::MidiMessage& msg) {
     }
 
     // Queue non-fader DAW messages for lock-free diagnostic logging on message thread
+    // (skip MCU fader touch sensor notes 0x68..0x70 to avoid log spam)
     if (msg.getRawData() != nullptr && msg.getRawDataSize() >= 2 && msg.getRawDataSize() <= 3) {
         const uint8_t* raw = msg.getRawData();
-        RtMidiEvent dbg{};
-        dbg.status = raw[0];
-        dbg.data1 = raw[1];
-        dbg.data2 = (msg.getRawDataSize() >= 3) ? raw[2] : 0;
-        dbg.sourcePort = 1;
-        dawDebugLogFifo_.push(dbg);
+        const bool isFaderTouch = ((raw[0] & 0xF0) == 0x90) && (raw[1] >= 0x68 && raw[1] <= 0x70);
+        if (!isFaderTouch) {
+            RtMidiEvent dbg{};
+            dbg.status = raw[0];
+            dbg.data1 = raw[1];
+            dbg.data2 = (msg.getRawDataSize() >= 3) ? raw[2] : 0;
+            dbg.sourcePort = 1;
+            dawDebugLogFifo_.push(dbg);
+        }
     }
 
     // 2. HUI protocol & DAW-port CC controls (if KeyLab DAW preset is in HUI or CC mode)
@@ -558,6 +564,13 @@ void KeyLabBridge::timerCallback() {
     if (elapsedMs < kBootSplashDurationMs) {
         sendLcdIfDirty("SECTOR", "WORKSTATION");
     } else {
+        // One-time post-boot full LED/LCD resync after splash + AudioUnit init settle
+        if (!postBootResyncDone_) {
+            postBootResyncDone_ = true;
+            lcdInitialized_ = false;
+            ledCacheValid_.fill(false);
+        }
+
         const int stripIdx = std::clamp(
             telemetry_.activeStripIndex.load(std::memory_order_relaxed),
             0,
@@ -606,6 +619,18 @@ void KeyLabBridge::timerCallback() {
         sendLcdIfDirty(line1, line2);
     }
 
+    // Paced LED updates (max kMaxLedSysExPerTick per 30 Hz tick) so KeyLab's USB-MIDI
+    // SysEx buffer never overflows during full console initialization.
+    int sentThisTick = 0;
+    auto trySendLed = [&](size_t cacheSlot, uint8_t ledId, RgbColor color) {
+        if (sentThisTick >= kMaxLedSysExPerTick) {
+            return;
+        }
+        if (sendLedIfDirty(cacheSlot, ledId, color)) {
+            ++sentThisTick;
+        }
+    };
+
     // Select 1..8 LEDs (0x22..0x29)
     for (size_t i = 0; i < static_cast<size_t>(kNumStrips); ++i) {
         const bool activeOrArmed =
@@ -613,21 +638,31 @@ void KeyLabBridge::timerCallback() {
             telemetry_.strips[i].inputMonitoring.load(std::memory_order_relaxed);
         RgbColor color = kStripKeyLabColors[i];
         if (!activeOrArmed) {
-            color.r = static_cast<uint8_t>(color.r / 5);
-            color.g = static_cast<uint8_t>(color.g / 5);
-            color.b = static_cast<uint8_t>(color.b / 5);
+            // Keep inactive strip colors visibly lit at ~1/3 brightness (floor 0x04 on non-zero channels)
+            color.r = (color.r > 0) ? std::max<uint8_t>(0x04, static_cast<uint8_t>(color.r / 3)) : 0;
+            color.g = (color.g > 0) ? std::max<uint8_t>(0x04, static_cast<uint8_t>(color.g / 3)) : 0;
+            color.b = (color.b > 0) ? std::max<uint8_t>(0x04, static_cast<uint8_t>(color.b / 3)) : 0;
         }
-        sendLedIfDirty(kLedSlotSelectBase + i,
-                       static_cast<uint8_t>(kLedSelectBase + i),
-                       color);
+        const bool wasValid = ledCacheValid_[kLedSlotSelectBase + i];
+        const bool changed = !wasValid || !(ledCache_[kLedSlotSelectBase + i] == color);
+        if (changed && sentThisTick < kMaxLedSysExPerTick && dawOutput_ != nullptr) {
+            // Also wake standard MCU Select LED state (0x18..0x1F) before applying RGB SysEx
+            dawOutput_->sendMessageNow(juce::MidiMessage::noteOn(
+                1,
+                static_cast<int>(kDawSelectBaseA + static_cast<int>(i)),
+                static_cast<uint8_t>(activeOrArmed ? 0x7F : 0x00)));
+        }
+        trySendLed(kLedSlotSelectBase + i,
+                   static_cast<uint8_t>(kLedSelectBase + i),
+                   color);
     }
 
     // Select 9 / Master LED (0x2A)
     const bool multiLayer = telemetry_.multiLayerMode.load(std::memory_order_relaxed);
     const RgbColor masterColor = multiLayer
         ? RgbColor{0x0A, 0x1F, 0x1F}
-        : RgbColor{0x03, 0x03, 0x03};
-    sendLedIfDirty(kLedSlotSelectMaster, kLedSelectMaster, masterColor);
+        : RgbColor{0x06, 0x06, 0x06};
+    trySendLed(kLedSlotSelectMaster, kLedSelectMaster, masterColor);
 
     // Pad 1..16 LEDs (0x70..0x7F)
     for (size_t p = 0; p < static_cast<size_t>(kNumLooperPads); ++p) {
@@ -635,9 +670,14 @@ void KeyLabBridge::timerCallback() {
         const auto padState = (rawState <= static_cast<uint8_t>(PadState::Muted))
             ? static_cast<PadState>(rawState)
             : PadState::Empty;
-        sendLedIfDirty(kLedSlotPadBase + p,
-                       static_cast<uint8_t>(kLedPadBase + p),
-                       getPadLedColor(padState, pulseHigh));
+        RgbColor padColor = getPadLedColor(padState, pulseHigh);
+        if (padState == PadState::Empty) {
+            // Visible dim white on KeyLab MkII pads (0x04 can look nearly dark under room light)
+            padColor = RgbColor{0x07, 0x07, 0x07};
+        }
+        trySendLed(kLedSlotPadBase + p,
+                   static_cast<uint8_t>(kLedPadBase + p),
+                   padColor);
     }
 
     // Transport LEDs (0x6C..0x6F)
@@ -647,21 +687,21 @@ void KeyLabBridge::timerCallback() {
 
     const RgbColor stopColor = (!isPlaying && !isRecording)
         ? RgbColor{0x1F, 0x1F, 0x1F}
-        : RgbColor{0x04, 0x04, 0x04};
+        : RgbColor{0x07, 0x07, 0x07};
     const RgbColor playColor = isPlaying
         ? RgbColor{0x00, 0x1F, 0x04}
-        : RgbColor{0x00, 0x05, 0x01};
+        : RgbColor{0x00, 0x08, 0x02};
     const RgbColor recordColor = isRecording
-        ? (pulseHigh ? RgbColor{0x1F, 0x00, 0x00} : RgbColor{0x08, 0x00, 0x00})
-        : RgbColor{0x05, 0x00, 0x00};
+        ? (pulseHigh ? RgbColor{0x1F, 0x00, 0x00} : RgbColor{0x09, 0x00, 0x00})
+        : RgbColor{0x08, 0x00, 0x00};
     const RgbColor loopColor = loopEnabled
-        ? RgbColor{0x00, 0x15, 0x1F}
-        : RgbColor{0x02, 0x04, 0x05};
+        ? RgbColor{0x00, 0x18, 0x1F}
+        : RgbColor{0x04, 0x07, 0x08};
 
-    sendLedIfDirty(kLedSlotTransportStop, kLedTransportStop, stopColor);
-    sendLedIfDirty(kLedSlotTransportPlay, kLedTransportPlay, playColor);
-    sendLedIfDirty(kLedSlotTransportRecord, kLedTransportRecord, recordColor);
-    sendLedIfDirty(kLedSlotTransportLoop, kLedTransportLoop, loopColor);
+    trySendLed(kLedSlotTransportStop, kLedTransportStop, stopColor);
+    trySendLed(kLedSlotTransportPlay, kLedTransportPlay, playColor);
+    trySendLed(kLedSlotTransportRecord, kLedTransportRecord, recordColor);
+    trySendLed(kLedSlotTransportLoop, kLedTransportLoop, loopColor);
 }
 
 void KeyLabBridge::sendLcdIfDirty(const std::string& line1, const std::string& line2) {
@@ -670,31 +710,38 @@ void KeyLabBridge::sendLcdIfDirty(const std::string& line1, const std::string& l
     }
 
     const auto sysex = formatKeyLabLcdSysEx(line1, line2);
-    sendRawSysExToDaw(sysex.data(), sysex.size());
+    sendRawSysExToKeyLab(sysex.data(), sysex.size());
     lastLcdLine1_ = line1;
     lastLcdLine2_ = line2;
     lcdInitialized_ = true;
 }
 
-void KeyLabBridge::sendLedIfDirty(size_t cacheSlot, uint8_t ledId, RgbColor color) {
+bool KeyLabBridge::sendLedIfDirty(size_t cacheSlot, uint8_t ledId, RgbColor color) {
     if (cacheSlot >= kNumTrackedLeds) {
-        return;
+        return false;
     }
     if (ledCacheValid_[cacheSlot] && ledCache_[cacheSlot] == color) {
-        return;
+        return false;
     }
 
     const auto sysex = formatKeyLabLedSysEx(ledId, color);
-    sendRawSysExToDaw(sysex.data(), sysex.size());
+    sendRawSysExToKeyLab(sysex.data(), sysex.size());
     ledCache_[cacheSlot] = color;
     ledCacheValid_[cacheSlot] = true;
+    return true;
 }
 
-void KeyLabBridge::sendRawSysExToDaw(const uint8_t* data, size_t numBytes) {
-    if (dawOutput_ == nullptr || data == nullptr || numBytes == 0) {
+void KeyLabBridge::sendRawSysExToKeyLab(const uint8_t* data, size_t numBytes) {
+    if (data == nullptr || numBytes == 0) {
         return;
     }
-    dawOutput_->sendMessageNow(juce::MidiMessage(data, static_cast<int>(numBytes)));
+    const juce::MidiMessage msg(data, static_cast<int>(numBytes));
+    if (dawOutput_ != nullptr) {
+        dawOutput_->sendMessageNow(msg);
+    }
+    if (midiOutput_ != nullptr) {
+        midiOutput_->sendMessageNow(msg);
+    }
 }
 
 } // namespace sector::midi

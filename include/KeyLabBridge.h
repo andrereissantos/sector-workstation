@@ -61,8 +61,8 @@ private:
     void checkAndReconnectPorts();
 
     void sendLcdIfDirty(const std::string& line1, const std::string& line2);
-    void sendLedIfDirty(size_t cacheSlot, uint8_t ledId, RgbColor color);
-    void sendRawSysExToDaw(const uint8_t* data, size_t numBytes);
+    bool sendLedIfDirty(size_t cacheSlot, uint8_t ledId, RgbColor color);
+    void sendRawSysExToKeyLab(const uint8_t* data, size_t numBytes);
 
     EngineTelemetry& telemetry_;
     LockFreeFifo<RtMidiEvent, 1024>& midiToAudioFifo_;
@@ -85,6 +85,7 @@ private:
     int64_t startTimeMs_ = 0;
     int64_t lastStopPressMs_ = 0;
     uint32_t timerTickCount_ = 0;
+    bool postBootResyncDone_ = false;
 
     // Dirty-flag caches (message thread only)
     std::string lastLcdLine1_;
