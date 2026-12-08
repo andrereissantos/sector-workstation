@@ -18,6 +18,12 @@
 
 namespace sector::audio {
 
+struct DiscoveredPlugin {
+    std::string name;
+    std::string format;   // "AU" or "VST3"
+    std::string filePath; // Full path to .component or .vst3 bundle
+};
+
 // Full-Duplex Audio Engine owning:
 // - juce::AudioDeviceManager targeting Focusrite Scarlett 2i2 USB (48 kHz, 128 samples, dynamic channels)
 // - juce::AudioProcessorGraph hosting 8 strips (6 instrument strips + Mic In 1 + Hi-Z In 2) + Master Bus
@@ -41,7 +47,9 @@ public:
     // Non-RT actions (must be called on message thread)
     void applyQuickScene(const std::string& sceneId);
     bool openPluginEditorForStrip(int stripIndex, int insertSlot = -1);
-    bool loadPluginIntoStrip(int stripIndex, const std::string& pluginName, int insertSlot = -1);
+    bool loadPluginIntoStrip(int stripIndex, const std::string& pluginName, int insertSlot = -1, const std::string& preferredFormat = "");
+    bool unloadPluginFromStrip(int stripIndex, int insertSlot = -1);
+    void setStripDisplayName(int stripIndex, const std::string& newName);
     bool saveCurrentRigToDisk();
     looper::StemExportResult exportRecordedStems();
     void triggerPanic();
@@ -50,6 +58,7 @@ public:
     const EngineTelemetry& getTelemetry() const noexcept { return telemetry_; }
     const RigStateConfig& getRigConfig() const noexcept { return rigConfig_; }
     const std::vector<std::string>& getDiscoveredAudioUnits() const noexcept { return discoveredPluginNames_; }
+    const std::vector<DiscoveredPlugin>& getDiscoveredPlugins() const noexcept { return discoveredPlugins_; }
     std::string getActiveAudioDeviceName() const { return activeAudioDeviceName_; }
     std::string getKeyLabMidiStatus() const;
     std::string getKeyLabDawStatus() const;
@@ -88,6 +97,7 @@ private:
     juce::AudioPluginFormatManager pluginFormatManager_;
     juce::KnownPluginList knownPlugins_;
     std::vector<std::string> discoveredPluginNames_;
+    std::vector<DiscoveredPlugin> discoveredPlugins_;
 
     std::unique_ptr<juce::AudioProcessorGraph> graph_;
     juce::AudioProcessorGraph::Node::Ptr audioInputNode_;

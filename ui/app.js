@@ -323,7 +323,7 @@
       });
 
       tweakBtn.addEventListener("click", () => {
-        sendAction("openPluginEditor", { strip: i, insertSlot: -1 });
+        openTweakModal(i);
       });
 
       attachFaderDrag(faderEl, {
@@ -1219,6 +1219,9 @@
         else if (inc.instrumentName !== undefined) dst.pluginName = String(inc.instrumentName);
         else if (inc.plugin !== undefined) dst.pluginName = String(inc.plugin);
 
+        if (inc.insert1 !== undefined) dst.insert1 = String(inc.insert1);
+        if (inc.insert2 !== undefined) dst.insert2 = String(inc.insert2);
+
         if (inc.icon !== undefined) dst.icon = String(inc.icon);
         if (inc.color !== undefined) dst.color = String(inc.color);
 
@@ -1280,14 +1283,277 @@
     return Boolean(window.__JUCE__ && window.__JUCE__.backend && typeof window.__JUCE__.backend.emitEvent === "function");
   }
 
+  // =========================================================================
+  // TWEAK & REMAP PLUGIN MODAL (AU & VST3 Picker + Native Plugin GUI Launcher)
+  // =========================================================================
+  let availablePlugins = [];
+  const tweakModalState = {
+    open: false,
+    stripIndex: 0,
+    insertSlot: -1, // -1 for instrument strips (0..5), 0 or 1 for audio input strips (6..7)
+    formatFilter: "ALL",
+    query: ""
+  };
+
+  function getTweakEls() {
+    return {
+      backdrop: document.getElementById("tweak-modal"),
+      dialog: document.querySelector(".tweak-dialog"),
+      badge: document.getElementById("tweak-strip-badge"),
+      title: document.getElementById("tweak-modal-title"),
+      closeBtn: document.getElementById("tweak-close-btn"),
+      doneBtn: document.getElementById("tweak-done-btn"),
+      nameInput: document.getElementById("tweak-strip-name-input"),
+      renameBtn: document.getElementById("tweak-rename-btn"),
+      slotTabs: document.getElementById("tweak-slot-tabs"),
+      currentPlugin: document.getElementById("tweak-current-plugin"),
+      openGuiBtn: document.getElementById("tweak-open-gui-btn"),
+      clearBtn: document.getElementById("tweak-clear-plugin-btn"),
+      searchInput: document.getElementById("tweak-search-input"),
+      pluginCount: document.getElementById("tweak-plugin-count"),
+      pluginList: document.getElementById("tweak-plugin-list")
+    };
+  }
+
+  function getCurrentMappedPluginName(stripIndex, insertSlot) {
+    const st = currentState.strips[stripIndex];
+    if (!st) return "";
+    if (stripIndex < 6) {
+      return st.pluginName || "";
+    }
+    return insertSlot === 1 ? (st.insert2 || "") : (st.insert1 || "");
+  }
+
+  function openTweakModal(stripIndex) {
+    tweakModalState.open = true;
+    tweakModalState.stripIndex = stripIndex;
+    tweakModalState.insertSlot = stripIndex < 6 ? -1 : 0;
+    tweakModalState.query = "";
+    tweakModalState.formatFilter = "ALL";
+
+    const els = getTweakEls();
+    if (!els.backdrop) return;
+    const st = currentState.strips[stripIndex];
+    const color = (st && (st.color || st.colorHex)) || STRIP_COLORS[stripIndex] || "#F59E0B";
+
+    els.dialog.style.setProperty("--tweak-accent", color);
+    els.badge.textContent = "STRIP " + (stripIndex + 1);
+    els.title.textContent = "Tweak & Remap: " + (st ? st.name : "Strip " + (stripIndex + 1));
+    els.nameInput.value = st ? st.name : "";
+    els.searchInput.value = "";
+    els.slotTabs.hidden = stripIndex < 6;
+
+    els.slotTabs.querySelectorAll(".tweak-slot-tab").forEach((btn) => {
+      btn.classList.toggle("is-active", Number(btn.dataset.slot) === tweakModalState.insertSlot);
+    });
+    document.querySelectorAll(".tweak-fmt-btn").forEach((btn) => {
+      btn.classList.toggle("is-active", btn.dataset.fmt === "ALL");
+    });
+
+    els.backdrop.hidden = false;
+    els.backdrop.setAttribute("aria-hidden", "false");
+
+    if (availablePlugins.length === 0) {
+      sendAction("requestPlugins");
+    }
+    renderTweakModalContent();
+    setTimeout(() => els.searchInput && els.searchInput.focus(), 20);
+  }
+
+  function closeTweakModal() {
+    tweakModalState.open = false;
+    const els = getTweakEls();
+    if (!els.backdrop) return;
+    els.backdrop.hidden = true;
+    els.backdrop.setAttribute("aria-hidden", "true");
+  }
+
+  function renderTweakModalContent() {
+    if (!tweakModalState.open) return;
+    const els = getTweakEls();
+    if (!els.pluginList) return;
+
+    const currentName = getCurrentMappedPluginName(tweakModalState.stripIndex, tweakModalState.insertSlot);
+    const emptyLabel = tweakModalState.stripIndex < 6 ? "Built-in Synth (No External Plugin)" : "Dry / Bypassed (No Insert FX)";
+    els.currentPlugin.textContent = currentName || emptyLabel;
+    els.openGuiBtn.disabled = !currentName;
+    els.openGuiBtn.style.opacity = currentName ? "1" : "0.45";
+
+    const q = tweakModalState.query.trim().toLowerCase();
+    const fmt = tweakModalState.formatFilter;
+    const filtered = availablePlugins.filter((p) => {
+      if (fmt !== "ALL" && p.format !== fmt) return false;
+      if (q && !p.name.toLowerCase().includes(q)) return false;
+      return true;
+    });
+
+    els.pluginCount.textContent = filtered.length + " plugin" + (filtered.length === 1 ? "" : "s");
+    els.pluginList.innerHTML = "";
+
+    if (filtered.length === 0) {
+      const emptyRow = document.createElement("div");
+      emptyRow.className = "tweak-plugin-row";
+      emptyRow.textContent = availablePlugins.length === 0
+        ? "Loading installed AU & VST3 plugins..."
+        : "No plugins match your search.";
+      els.pluginList.appendChild(emptyRow);
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    for (const p of filtered) {
+      const row = document.createElement("div");
+      row.className = "tweak-plugin-row" + (p.name === currentName ? " is-selected" : "");
+      row.setAttribute("role", "listitem");
+
+      const info = document.createElement("div");
+      info.className = "tweak-plugin-row-info";
+
+      const pill = document.createElement("span");
+      pill.className = "tweak-fmt-pill " + (p.format === "VST3" ? "vst3" : "au");
+      pill.textContent = p.format;
+
+      const nameEl = document.createElement("span");
+      nameEl.className = "tweak-plugin-row-name";
+      nameEl.textContent = p.name;
+
+      info.appendChild(pill);
+      info.appendChild(nameEl);
+
+      const actions = document.createElement("div");
+      actions.className = "tweak-plugin-row-actions";
+
+      const assignBtn = document.createElement("button");
+      assignBtn.type = "button";
+      assignBtn.className = "tweak-row-btn";
+      assignBtn.textContent = p.name === currentName ? "Reload" : "Assign";
+      assignBtn.addEventListener("click", () => {
+        sendAction("assignStripPlugin", {
+          strip: tweakModalState.stripIndex,
+          insertSlot: tweakModalState.insertSlot,
+          pluginName: p.name,
+          format: p.format,
+          openEditor: false,
+          autoSave: true
+        });
+      });
+
+      const openBtn = document.createElement("button");
+      openBtn.type = "button";
+      openBtn.className = "tweak-row-btn open";
+      openBtn.textContent = "Load & Open GUI";
+      openBtn.addEventListener("click", () => {
+        sendAction("assignStripPlugin", {
+          strip: tweakModalState.stripIndex,
+          insertSlot: tweakModalState.insertSlot,
+          pluginName: p.name,
+          format: p.format,
+          openEditor: true,
+          autoSave: true
+        });
+      });
+
+      actions.appendChild(assignBtn);
+      actions.appendChild(openBtn);
+      row.appendChild(info);
+      row.appendChild(actions);
+      frag.appendChild(row);
+    }
+    els.pluginList.appendChild(frag);
+  }
+
+  function bindTweakModalControls() {
+    const els = getTweakEls();
+    if (!els.backdrop) return;
+
+    els.closeBtn.addEventListener("click", closeTweakModal);
+    els.doneBtn.addEventListener("click", closeTweakModal);
+    els.backdrop.addEventListener("click", (ev) => {
+      if (ev.target === els.backdrop) closeTweakModal();
+    });
+    window.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape" && tweakModalState.open) closeTweakModal();
+    });
+
+    els.renameBtn.addEventListener("click", () => {
+      const nextName = els.nameInput.value.trim();
+      if (!nextName) return;
+      sendAction("renameStrip", { strip: tweakModalState.stripIndex, name: nextName });
+      els.title.textContent = "Tweak & Remap: " + nextName;
+    });
+
+    els.slotTabs.querySelectorAll(".tweak-slot-tab").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        tweakModalState.insertSlot = Number(btn.dataset.slot);
+        els.slotTabs.querySelectorAll(".tweak-slot-tab").forEach((b) => {
+          b.classList.toggle("is-active", b === btn);
+        });
+        renderTweakModalContent();
+      });
+    });
+
+    els.openGuiBtn.addEventListener("click", () => {
+      sendAction("openPluginEditor", {
+        strip: tweakModalState.stripIndex,
+        insertSlot: tweakModalState.insertSlot
+      });
+    });
+
+    els.clearBtn.addEventListener("click", () => {
+      sendAction("assignStripPlugin", {
+        strip: tweakModalState.stripIndex,
+        insertSlot: tweakModalState.insertSlot,
+        pluginName: "",
+        format: "",
+        openEditor: false,
+        autoSave: true
+      });
+    });
+
+    els.searchInput.addEventListener("input", () => {
+      tweakModalState.query = els.searchInput.value;
+      renderTweakModalContent();
+    });
+
+    document.querySelectorAll(".tweak-fmt-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        tweakModalState.formatFilter = btn.dataset.fmt || "ALL";
+        document.querySelectorAll(".tweak-fmt-btn").forEach((b) => {
+          b.classList.toggle("is-active", b === btn);
+        });
+        renderTweakModalContent();
+      });
+    });
+  }
+
+  window.onSectorPlugins = (payload) => {
+    if (payload && Array.isArray(payload.plugins)) {
+      availablePlugins = payload.plugins;
+      if (tweakModalState.open) {
+        renderTweakModalContent();
+      }
+    }
+  };
+
   window.onSectorState = (state) => {
     mergeIncomingState(state);
     renderAll();
+    if (tweakModalState.open) {
+      const els = getTweakEls();
+      const currentName = getCurrentMappedPluginName(tweakModalState.stripIndex, tweakModalState.insertSlot);
+      const emptyLabel = tweakModalState.stripIndex < 6 ? "Built-in Synth (No External Plugin)" : "Dry / Bypassed (No Insert FX)";
+      if (els.currentPlugin && els.currentPlugin.textContent !== (currentName || emptyLabel)) {
+        renderTweakModalContent();
+      }
+    }
   };
 
   if (window.__JUCE__ && window.__JUCE__.backend && typeof window.__JUCE__.backend.addEventListener === "function") {
     window.__JUCE__.backend.addEventListener("sectorState", (state) => {
       window.onSectorState(state);
+    });
+    window.__JUCE__.backend.addEventListener("sectorPlugins", (payload) => {
+      window.onSectorPlugins(payload);
     });
   }
 
@@ -1297,7 +1563,9 @@
     buildLoopPads();
     buildPiano88();
     bindHeaderAndPanelControls();
+    bindTweakModalControls();
     renderAll();
     sendAction("requestInit");
+    sendAction("requestPlugins");
   });
 })();

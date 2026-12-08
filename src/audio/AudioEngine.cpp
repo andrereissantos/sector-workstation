@@ -583,19 +583,42 @@ void AudioEngine::shutdown() {
 
 void AudioEngine::scanInstalledPlugins() {
     discoveredPluginNames_.clear();
-    const std::array<juce::File, 2> dirs = {
-        juce::File("/Library/Audio/Plug-Ins/Components"),
-        juce::File::getSpecialLocation(juce::File::userHomeDirectory).getChildFile("Library/Audio/Plug-Ins/Components")
-    };
+    discoveredPlugins_.clear();
 
-    for (const auto& dir : dirs) {
+    const juce::File userHome = juce::File::getSpecialLocation(juce::File::userHomeDirectory);
+    const std::array<std::pair<juce::File, std::pair<const char*, const char*>>, 4> searchSpecs = {{
+        {juce::File("/Library/Audio/Plug-Ins/Components"), {"*.component", "AU"}},
+        {userHome.getChildFile("Library/Audio/Plug-Ins/Components"), {"*.component", "AU"}},
+        {juce::File("/Library/Audio/Plug-Ins/VST3"), {"*.vst3", "VST3"}},
+        {userHome.getChildFile("Library/Audio/Plug-Ins/VST3"), {"*.vst3", "VST3"}}
+    }};
+
+    for (const auto& [dir, patternAndFmt] : searchSpecs) {
         if (!dir.isDirectory()) continue;
-        for (const auto& entry : dir.findChildFiles(juce::File::findDirectories, false, "*.component")) {
-            discoveredPluginNames_.push_back(entry.getFileNameWithoutExtension().toStdString());
+        const auto [pattern, fmt] = patternAndFmt;
+        for (const auto& entry : dir.findChildFiles(juce::File::findDirectories, false, pattern)) {
+            DiscoveredPlugin item;
+            item.name = entry.getFileNameWithoutExtension().toStdString();
+            item.format = fmt;
+            item.filePath = entry.getFullPathName().toStdString();
+            discoveredPlugins_.push_back(std::move(item));
+            if (std::string(fmt) == "AU") {
+                discoveredPluginNames_.push_back(entry.getFileNameWithoutExtension().toStdString());
+            }
         }
     }
+
     std::sort(discoveredPluginNames_.begin(), discoveredPluginNames_.end());
-    juce::Logger::writeToLog("=== Sector Workstation: Discovered " + juce::String(discoveredPluginNames_.size()) + " AudioUnit Components ===");
+    std::sort(discoveredPlugins_.begin(), discoveredPlugins_.end(),
+              [](const DiscoveredPlugin& a, const DiscoveredPlugin& b) {
+                  if (a.name != b.name) return a.name < b.name;
+                  return a.format < b.format;
+              });
+
+    juce::Logger::writeToLog("=== Sector Workstation: Discovered "
+        + juce::String(discoveredPlugins_.size()) + " Plugins ("
+        + juce::String(discoveredPluginNames_.size()) + " AU + "
+        + juce::String(discoveredPlugins_.size() - discoveredPluginNames_.size()) + " VST3) ===");
 }
 
 void AudioEngine::buildAudioGraph(double sampleRate, int blockSize) {
@@ -1014,55 +1037,93 @@ void AudioEngine::applyQuickScene(const std::string& sceneId) {
     juce::Logger::writeToLog("Applied Quick-Scene: " + juce::String(rigConfig_.rigName));
 }
 
-bool AudioEngine::loadPluginIntoStrip(int stripIndex, const std::string& pluginName, int insertSlot) {
-    if (stripIndex < 0 || stripIndex >= kNumStrips || pluginName.empty()) {
+bool AudioEngine::loadPluginIntoStrip(int stripIndex,
+                                      const std::string& pluginName,
+                                      int insertSlot,
+                                      const std::string& preferredFormat) {
+    if (stripIndex < 0 || stripIndex >= kNumStrips) {
         return false;
     }
-    const auto idxU = static_cast<size_t>(stripIndex);
-
-    juce::File componentFile = juce::File("/Library/Audio/Plug-Ins/Components").getChildFile(juce::String(pluginName) + ".component");
-    if (!componentFile.exists()) {
-        componentFile = juce::File::getSpecialLocation(juce::File::userHomeDirectory)
-                            .getChildFile("Library/Audio/Plug-Ins/Components")
-                            .getChildFile(juce::String(pluginName) + ".component");
+    if (pluginName.empty()) {
+        return unloadPluginFromStrip(stripIndex, insertSlot);
     }
-    if (!componentFile.exists()) {
-        juce::Logger::writeToLog("AudioUnit not found: " + juce::String(pluginName));
+
+    const auto idxU = static_cast<size_t>(stripIndex);
+    const auto slotU = static_cast<size_t>(std::clamp(insertSlot < 0 ? 0 : insertSlot, 0, kNumInsertSlots - 1));
+
+    // Resolve plugin bundle path (matching preferredFormat AU/VST3 first, then any format)
+    juce::File pluginFile;
+    for (const auto& p : discoveredPlugins_) {
+        if (p.name == pluginName && (preferredFormat.empty() || p.format == preferredFormat)) {
+            pluginFile = juce::File(p.filePath);
+            break;
+        }
+    }
+    if (!pluginFile.exists()) {
+        for (const auto& p : discoveredPlugins_) {
+            if (p.name == pluginName) {
+                pluginFile = juce::File(p.filePath);
+                break;
+            }
+        }
+    }
+    if (!pluginFile.exists()) {
+        pluginFile = juce::File("/Library/Audio/Plug-Ins/Components").getChildFile(juce::String(pluginName) + ".component");
+    }
+    if (!pluginFile.exists()) {
+        pluginFile = juce::File("/Library/Audio/Plug-Ins/VST3").getChildFile(juce::String(pluginName) + ".vst3");
+    }
+    if (!pluginFile.exists()) {
+        juce::Logger::writeToLog("Plugin bundle not found: " + juce::String(pluginName));
         return false;
     }
 
     juce::OwnedArray<juce::PluginDescription> descs;
     for (int i = 0; i < pluginFormatManager_.getNumFormats(); ++i) {
         auto* fmt = pluginFormatManager_.getFormat(i);
-        if (fmt->fileMightContainThisPluginType(componentFile.getFullPathName())) {
-            fmt->findAllTypesForFile(descs, componentFile.getFullPathName());
+        if (fmt->fileMightContainThisPluginType(pluginFile.getFullPathName())) {
+            fmt->findAllTypesForFile(descs, pluginFile.getFullPathName());
             if (!descs.isEmpty()) break;
         }
     }
 
     if (descs.isEmpty()) {
-        juce::Logger::writeToLog("No AudioUnit descriptions found inside: " + componentFile.getFullPathName());
+        juce::Logger::writeToLog("No plugin descriptions found inside: " + pluginFile.getFullPathName());
         return false;
     }
 
     juce::String errorMsg;
     auto instance = pluginFormatManager_.createPluginInstance(*descs[0], currentSampleRate_, currentBlockSize_, errorMsg);
     if (instance == nullptr) {
-        juce::Logger::writeToLog("Failed to instantiate AudioUnit " + juce::String(pluginName) + ": " + errorMsg);
+        juce::Logger::writeToLog("Failed to instantiate plugin " + juce::String(pluginName) + ": " + errorMsg);
         return false;
     }
 
     instance->prepareToPlay(currentSampleRate_, currentBlockSize_);
 
-    const auto& stripCfg = rigConfig_.strips[idxU];
-    const auto slotU = static_cast<size_t>(std::clamp(insertSlot < 0 ? 0 : insertSlot, 0, kNumInsertSlots - 1));
-    const std::string& stateB64 = (stripIndex < kNumInstrumentStrips)
-                                      ? stripCfg.instrumentStateBase64
-                                      : stripCfg.insertStatesBase64[slotU];
-    if (!stateB64.empty()) {
-        juce::MemoryBlock stateBlock;
-        if (config::decodeStateBase64(stateB64, stateBlock) && stateBlock.getSize() > 0) {
-            instance->setStateInformation(stateBlock.getData(), static_cast<int>(stateBlock.getSize()));
+    // Close any previous editor window before replacing plugin instance
+    pluginEditorWindows_[idxU].reset();
+
+    // Only restore saved Base64 state if the plugin name matches what the state was saved for
+    auto& stripCfg = rigConfig_.strips[idxU];
+    const bool samePlugin = (stripIndex < kNumInstrumentStrips)
+                                ? (stripCfg.instrumentPlugin == pluginName)
+                                : (stripCfg.insertPlugins[slotU] == pluginName);
+    if (samePlugin) {
+        const std::string& stateB64 = (stripIndex < kNumInstrumentStrips)
+                                          ? stripCfg.instrumentStateBase64
+                                          : stripCfg.insertStatesBase64[slotU];
+        if (!stateB64.empty()) {
+            juce::MemoryBlock stateBlock;
+            if (config::decodeStateBase64(stateB64, stateBlock) && stateBlock.getSize() > 0) {
+                instance->setStateInformation(stateBlock.getData(), static_cast<int>(stateBlock.getSize()));
+            }
+        }
+    } else {
+        if (stripIndex < kNumInstrumentStrips) {
+            stripCfg.instrumentStateBase64.clear();
+        } else {
+            stripCfg.insertStatesBase64[slotU].clear();
         }
     }
 
@@ -1077,17 +1138,58 @@ bool AudioEngine::loadPluginIntoStrip(int stripIndex, const std::string& pluginN
         stripProc->setExternalInstrument(nullptr);
         instrumentPlugins_[idxU] = std::move(instance);
         stripProc->setExternalInstrument(instrumentPlugins_[idxU].get());
-        rigConfig_.strips[idxU].instrumentPlugin = pluginName;
+        stripCfg.instrumentPlugin = pluginName;
     } else {
         const auto audioStripIdx = static_cast<size_t>(stripIndex - kNumInstrumentStrips);
         stripProc->setExternalInsert(static_cast<int>(slotU), nullptr);
         inputInsertPlugins_[audioStripIdx][slotU] = std::move(instance);
         stripProc->setExternalInsert(static_cast<int>(slotU), inputInsertPlugins_[audioStripIdx][slotU].get());
-        rigConfig_.strips[idxU].insertPlugins[slotU] = pluginName;
+        stripCfg.insertPlugins[slotU] = pluginName;
     }
 
-    juce::Logger::writeToLog("Loaded AudioUnit '" + juce::String(pluginName) + "' into Strip " + juce::String(stripIndex + 1));
+    juce::Logger::writeToLog("Loaded plugin '" + juce::String(pluginName) + "' (" + descs[0]->pluginFormatName
+        + ") into Strip " + juce::String(stripIndex + 1));
     return true;
+}
+
+bool AudioEngine::unloadPluginFromStrip(int stripIndex, int insertSlot) {
+    if (stripIndex < 0 || stripIndex >= kNumStrips) {
+        return false;
+    }
+    const auto idxU = static_cast<size_t>(stripIndex);
+    pluginEditorWindows_[idxU].reset();
+
+    auto* stripProc = (stripNodes_[idxU] != nullptr)
+                          ? dynamic_cast<StripAudioProcessor*>(stripNodes_[idxU]->getProcessor())
+                          : nullptr;
+
+    if (stripIndex < kNumInstrumentStrips) {
+        if (stripProc != nullptr) {
+            stripProc->setExternalInstrument(nullptr);
+        }
+        instrumentPlugins_[idxU].reset();
+        rigConfig_.strips[idxU].instrumentPlugin.clear();
+        rigConfig_.strips[idxU].instrumentStateBase64.clear();
+        juce::Logger::writeToLog("Cleared plugin on Strip " + juce::String(stripIndex + 1) + " (using built-in fallback synth)");
+    } else {
+        const auto audioStripIdx = static_cast<size_t>(stripIndex - kNumInstrumentStrips);
+        const auto slotU = static_cast<size_t>(std::clamp(insertSlot < 0 ? 0 : insertSlot, 0, kNumInsertSlots - 1));
+        if (stripProc != nullptr) {
+            stripProc->setExternalInsert(static_cast<int>(slotU), nullptr);
+        }
+        inputInsertPlugins_[audioStripIdx][slotU].reset();
+        rigConfig_.strips[idxU].insertPlugins[slotU].clear();
+        rigConfig_.strips[idxU].insertStatesBase64[slotU].clear();
+        juce::Logger::writeToLog("Cleared insert slot " + juce::String(slotU + 1) + " on Strip " + juce::String(stripIndex + 1));
+    }
+    return true;
+}
+
+void AudioEngine::setStripDisplayName(int stripIndex, const std::string& newName) {
+    if (stripIndex < 0 || stripIndex >= kNumStrips || newName.empty()) {
+        return;
+    }
+    rigConfig_.strips[static_cast<size_t>(stripIndex)].name = newName;
 }
 
 bool AudioEngine::openPluginEditorForStrip(int stripIndex, int insertSlot) {

@@ -75,6 +75,47 @@ MainComponent::MainComponent(audio::AudioEngine& engine)
 
             if (action == "requestInit") {
                 webView_->emitEventIfBrowserIsVisible("sectorState", buildTelemetryJsonObject());
+                webView_->emitEventIfBrowserIsVisible("sectorPlugins", buildAvailablePluginsJsonObject());
+            } else if (action == "requestPlugins") {
+                webView_->emitEventIfBrowserIsVisible("sectorPlugins", buildAvailablePluginsJsonObject());
+            } else if (action == "assignStripPlugin") {
+                const int strip = static_cast<int>(payload.getProperty("strip", 0));
+                const int slot = static_cast<int>(payload.getProperty("insertSlot", -1));
+                const auto pluginName = payload.getProperty("pluginName", "").toString().toStdString();
+                const auto format = payload.getProperty("format", "").toString().toStdString();
+                const bool openEditor = static_cast<bool>(payload.getProperty("openEditor", false));
+                const bool autoSave = static_cast<bool>(payload.getProperty("autoSave", true));
+
+                bool ok = false;
+                if (pluginName.empty()) {
+                    ok = engine_.unloadPluginFromStrip(strip, slot);
+                } else {
+                    ok = engine_.loadPluginIntoStrip(strip, pluginName, slot, format);
+                    if (ok && openEditor) {
+                        engine_.openPluginEditorForStrip(strip, slot);
+                    }
+                }
+                if (ok && autoSave) {
+                    engine_.saveCurrentRigToDisk();
+                }
+
+                auto stateObj = buildTelemetryJsonObject();
+                if (auto* dyn = stateObj.getDynamicObject()) {
+                    const juce::String msg = pluginName.empty()
+                        ? ("Cleared Strip " + juce::String(strip + 1) + " to built-in engine & saved rig")
+                        : (ok ? ("Mapped Strip " + juce::String(strip + 1) + " -> " + juce::String(pluginName) + " (saved)")
+                              : ("Could not load plugin: " + juce::String(pluginName)));
+                    dyn->setProperty("statusBanner", msg);
+                }
+                webView_->emitEventIfBrowserIsVisible("sectorState", stateObj);
+            } else if (action == "renameStrip") {
+                const int strip = static_cast<int>(payload.getProperty("strip", 0));
+                const auto name = payload.getProperty("name", "").toString().trim().toStdString();
+                if (!name.empty()) {
+                    engine_.setStripDisplayName(strip, name);
+                    engine_.saveCurrentRigToDisk();
+                    webView_->emitEventIfBrowserIsVisible("sectorState", buildTelemetryJsonObject());
+                }
             } else if (action == "setStripGain") {
                 ControlCommand cmd{};
                 cmd.type = ControlCommandType::SetStripGain;
@@ -326,6 +367,19 @@ juce::var MainComponent::buildTelemetryJsonObject() const {
 
 juce::var MainComponent::buildInitialConfigJsonObject() const {
     return buildTelemetryJsonObject();
+}
+
+juce::var MainComponent::buildAvailablePluginsJsonObject() const {
+    auto* root = new juce::DynamicObject();
+    juce::Array<juce::var> list;
+    for (const auto& p : engine_.getDiscoveredPlugins()) {
+        auto* item = new juce::DynamicObject();
+        item->setProperty("name", juce::String(p.name));
+        item->setProperty("format", juce::String(p.format));
+        list.add(juce::var(item));
+    }
+    root->setProperty("plugins", list);
+    return juce::var(root);
 }
 
 } // namespace sector::ui

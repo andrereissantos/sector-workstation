@@ -235,6 +235,58 @@
     </footer>
   </div>
 
+  <!-- TWEAK & REMAP PLUGIN MODAL -->
+  <div id="tweak-modal" class="modal-backdrop" hidden aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="tweak-modal-title">
+    <div class="tweak-dialog">
+      <div class="tweak-header">
+        <div class="tweak-title-wrap">
+          <span id="tweak-strip-badge" class="tweak-strip-badge">STRIP 1</span>
+          <h2 id="tweak-modal-title" class="tweak-title">Tweak &amp; Remap Sound</h2>
+        </div>
+        <button id="tweak-close-btn" class="tweak-close-btn" type="button" aria-label="Close">&times;</button>
+      </div>
+
+      <div class="tweak-strip-meta">
+        <label class="tweak-rename-label" for="tweak-strip-name-input">Tile Label</label>
+        <input id="tweak-strip-name-input" class="tweak-input" type="text" maxlength="24" placeholder="Strip Name" />
+        <button id="tweak-rename-btn" class="tweak-btn secondary" type="button">Rename</button>
+      </div>
+
+      <div id="tweak-slot-tabs" class="tweak-slot-tabs" hidden>
+        <button class="tweak-slot-tab is-active" type="button" data-slot="0">Insert Slot 1</button>
+        <button class="tweak-slot-tab" type="button" data-slot="1">Insert Slot 2</button>
+      </div>
+
+      <div class="tweak-current-bar">
+        <div class="tweak-current-info">
+          <span class="tweak-current-label">CURRENT PLUGIN</span>
+          <strong id="tweak-current-plugin" class="tweak-current-name">Built-in Synth</strong>
+        </div>
+        <div class="tweak-current-actions">
+          <button id="tweak-open-gui-btn" class="tweak-btn primary" type="button">Open Plugin Window</button>
+          <button id="tweak-clear-plugin-btn" class="tweak-btn danger-ghost" type="button">Clear / Built-in</button>
+        </div>
+      </div>
+
+      <div class="tweak-browser-toolbar">
+        <input id="tweak-search-input" class="tweak-input search" type="search" placeholder="Search installed AU &amp; VST3 plugins..." autocomplete="off" />
+        <div class="tweak-format-filters" role="group" aria-label="Plugin Format Filter">
+          <button class="tweak-fmt-btn is-active" type="button" data-fmt="ALL">All</button>
+          <button class="tweak-fmt-btn" type="button" data-fmt="AU">AU</button>
+          <button class="tweak-fmt-btn" type="button" data-fmt="VST3">VST3</button>
+        </div>
+        <span id="tweak-plugin-count" class="tweak-plugin-count">0 plugins</span>
+      </div>
+
+      <div id="tweak-plugin-list" class="tweak-plugin-list" role="list"></div>
+
+      <div class="tweak-footer">
+        <span class="tweak-footer-hint">Changes auto-save to <code>config/default_rig.json</code> so your licensed plugins load next time.</span>
+        <button id="tweak-done-btn" class="tweak-btn secondary" type="button">Done</button>
+      </div>
+    </div>
+  </div>
+
   <script src="app.js"></script>
 </body>
 </html>
