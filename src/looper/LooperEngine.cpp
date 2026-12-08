@@ -16,6 +16,11 @@ constexpr float kMetronomeDownbeatHz = 1000.0f;
 constexpr float kMetronomeBeatHz = 700.0f;
 constexpr int kExportMidiPpqn = 960;
 
+constexpr double kSeamCrossfadeSeconds = 0.020;    // 20 ms overlapping seam crossfade
+constexpr double kAudioTailWrapSeconds = 0.180;    // 180 ms natural audio tail wrap over Bar 1
+constexpr double kMidiPickupWindowSeconds = 0.080; // 80 ms early Bar-1 pickup during count-in
+constexpr double kMidiTailOverlapSeconds = 0.250;  // 250 ms post-boundary MIDI release/sustain overlap
+
 } // namespace
 
 LooperEngine::LooperEngine() = default;
@@ -27,6 +32,10 @@ void LooperEngine::prepare(double sampleRate, int maxBlockSize) {
                       ? sampleRate
                       : kDefaultSampleRate;
     crossfadeSamples_ = calculateCrossfadeSamples(sampleRate_);
+    seamCrossfadeSamples_ = std::max(64, static_cast<int>(std::llround(kSeamCrossfadeSeconds * sampleRate_)));
+    audioTailWrapSamples_ = std::max(256, static_cast<int>(std::llround(kAudioTailWrapSeconds * sampleRate_)));
+    midiPickupWindowSamples_ = std::max(64, static_cast<int>(std::llround(kMidiPickupWindowSeconds * sampleRate_)));
+    midiTailOverlapSamples_ = std::max(256, static_cast<int>(std::llround(kMidiTailOverlapSeconds * sampleRate_)));
     maxAudioPadFrames_ = std::max(
         48000,
         static_cast<int>(std::ceil(sampleRate_ * static_cast<double>(kMaxAudioPadSeconds))));
@@ -48,9 +57,15 @@ void LooperEngine::prepare(double sampleRate, int maxBlockSize) {
         pad.ownerStrip = 0;
         pad.countInRemainingSamples = 0;
         pad.eventCount = 0;
+        pad.pickupCount = 0;
+        pad.recHeldNotes.fill(false);
+        pad.recSustainDown = false;
+        pad.tailCaptureRemainingSamples = 0;
+        pad.tailWritePos = 0;
     }
 
     const auto frameCount = static_cast<size_t>(maxAudioPadFrames_);
+    const auto preRollCount = static_cast<size_t>(seamCrossfadeSamples_);
     for (auto& pad : audioPads_) {
         pad.state = PadState::Empty;
         pad.lengthBars = 4;
@@ -60,6 +75,13 @@ void LooperEngine::prepare(double sampleRate, int maxBlockSize) {
         pad.hasContent = false;
         pad.left.assign(frameCount, 0.0f);
         pad.right.assign(frameCount, 0.0f);
+        pad.preRollLeft.assign(preRollCount, 0.0f);
+        pad.preRollRight.assign(preRollCount, 0.0f);
+        pad.preRollWritePos = 0;
+        pad.preRollFilled = 0;
+        pad.tailCaptureRemainingSamples = 0;
+        pad.tailCaptureTotalSamples = 0;
+        pad.tailWritePos = 0;
     }
 }
 
@@ -171,6 +193,31 @@ void LooperEngine::processBlock(const juce::AudioBuffer<float>& inputAudioToCapt
             ++transportSamplePos_;
         }
 
+        // Helper to emit MIDI loop events in [segStart, segEnd)
+        auto emitMidiSegment = [&](const MidiPadSlot& pad,
+                                   int64_t segStart,
+                                   int64_t segEnd,
+                                   int blockOffsetBase) noexcept {
+            for (int e = 0; e < pad.eventCount; ++e) {
+                const auto& ev = pad.events[static_cast<size_t>(e)];
+                if (ev.sampleInLoop >= segStart && ev.sampleInLoop < segEnd) {
+                    if (outNumPlaybackMidi < kMaxEmittedMidiPerBlock) {
+                        RtMidiEvent outEv{};
+                        outEv.status = ev.status;
+                        outEv.data1 = ev.data1;
+                        outEv.data2 = ev.data2;
+                        outEv.sourcePort = 0;
+                        outEv.sampleOffset = std::clamp(
+                            blockOffsetBase + static_cast<int>(ev.sampleInLoop - segStart),
+                            0,
+                            numSamples - 1);
+                        outEv.targetStrip = pad.ownerStrip;
+                        outPlaybackMidi[static_cast<size_t>(outNumPlaybackMidi++)] = outEv;
+                    }
+                }
+            }
+        };
+
         // 2. Process MIDI Pads (0..7, KeyLab Pads 1..8)
         for (auto& pad : midiPads_) {
             if (pad.state == PadState::Empty || pad.state == PadState::Muted) {
@@ -179,6 +226,23 @@ void LooperEngine::processBlock(const juce::AudioBuffer<float>& inputAudioToCapt
 
             int blockStartOffset = 0;
             if (pad.state == PadState::CountIn) {
+                // Capture early human Bar-1 downbeat hits in the last ~80 ms of count-in
+                if (pad.countInRemainingSamples <= midiPickupWindowSamples_
+                    && incomingLiveMidi != nullptr && numIncomingMidi > 0) {
+                    for (int i = 0; i < numIncomingMidi; ++i) {
+                        const RtMidiEvent& inEv = incomingLiveMidi[i];
+                        if (inEv.sourcePort == 1) continue;
+                        const uint8_t msgType = inEv.status & 0xF0;
+                        const bool isNoteOn = (msgType == 0x90 && inEv.data2 > 0);
+                        const bool isSustainDown = (msgType == 0xB0 && inEv.data1 == 64 && inEv.data2 >= 64);
+                        if ((isNoteOn || isSustainDown) && pad.pickupCount < kMaxPickupMidiEvents) {
+                            pad.pickupEvents[static_cast<size_t>(pad.pickupCount++)] = RecordedMidiEvent{
+                                0, inEv.status, inEv.data1, inEv.data2
+                            };
+                        }
+                    }
+                }
+
                 if (pad.countInRemainingSamples > numSamples) {
                     pad.countInRemainingSamples -= numSamples;
                     continue;
@@ -189,11 +253,30 @@ void LooperEngine::processBlock(const juce::AudioBuffer<float>& inputAudioToCapt
                 pad.state = PadState::Recording;
                 pad.eventCount = 0;
                 pad.playheadSample = 0;
+                pad.recHeldNotes.fill(false);
+                pad.recSustainDown = false;
+                pad.tailCaptureRemainingSamples = 0;
+                pad.tailWritePos = 0;
                 pad.lengthSamples = calculateLoopLengthSamples(pad.lengthBars, beatsPerBar_, bpm_, sampleRate_);
                 if (pad.lengthSamples <= 0) {
                     pad.state = PadState::Empty;
+                    pad.pickupCount = 0;
                     continue;
                 }
+
+                // Commit any early Bar-1 pickup hits cleanly at sampleInLoop = 0
+                for (int p = 0; p < pad.pickupCount && pad.eventCount < kMaxMidiEventsPerPad; ++p) {
+                    const auto& pe = pad.pickupEvents[static_cast<size_t>(p)];
+                    pad.events[static_cast<size_t>(pad.eventCount++)] = pe;
+                    const uint8_t t = pe.status & 0xF0;
+                    if (t == 0x90 && pe.data2 > 0 && pe.data1 < 128) {
+                        pad.recHeldNotes[static_cast<size_t>(pe.data1)] = true;
+                    } else if (t == 0xB0 && pe.data1 == 64 && pe.data2 >= 64) {
+                        pad.recSustainDown = true;
+                    }
+                }
+                pad.pickupCount = 0;
+
                 if (blockStartOffset >= numSamples) {
                     continue;
                 }
@@ -220,24 +303,7 @@ void LooperEngine::processBlock(const juce::AudioBuffer<float>& inputAudioToCapt
                 while (remaining > 0) {
                     const int64_t toEnd = pad.lengthSamples - curPlayhead;
                     const int chunk = static_cast<int>(std::min<int64_t>(remaining, toEnd));
-                    const int64_t segStart = curPlayhead;
-                    const int64_t segEnd = curPlayhead + chunk;
-
-                    for (int e = 0; e < pad.eventCount; ++e) {
-                        const auto& ev = pad.events[static_cast<size_t>(e)];
-                        if (ev.sampleInLoop >= segStart && ev.sampleInLoop < segEnd) {
-                            if (outNumPlaybackMidi < kMaxEmittedMidiPerBlock) {
-                                RtMidiEvent outEv{};
-                                outEv.status = ev.status;
-                                outEv.data1 = ev.data1;
-                                outEv.data2 = ev.data2;
-                                outEv.sourcePort = 0;
-                                outEv.sampleOffset = curBlockOffset + static_cast<int>(ev.sampleInLoop - segStart);
-                                outEv.targetStrip = pad.ownerStrip;
-                                outPlaybackMidi[static_cast<size_t>(outNumPlaybackMidi++)] = outEv;
-                            }
-                        }
-                    }
+                    emitMidiSegment(pad, curPlayhead, curPlayhead + chunk, curBlockOffset);
 
                     curPlayhead += chunk;
                     curBlockOffset += chunk;
@@ -249,9 +315,54 @@ void LooperEngine::processBlock(const juce::AudioBuffer<float>& inputAudioToCapt
                         }
                     }
                 }
+
+                // Capture post-boundary MIDI tail releases (Note-Off & CC64 release) during first ~250 ms
+                // after Recording wraps into Playing so chords overlap smoothly into Bar 1 without dry cutting.
+                if (pad.tailCaptureRemainingSamples > 0) {
+                    if (incomingLiveMidi != nullptr && numIncomingMidi > 0) {
+                        for (int i = 0; i < numIncomingMidi; ++i) {
+                            const RtMidiEvent& inEv = incomingLiveMidi[i];
+                            if (inEv.sourcePort == 1) continue;
+                            const uint8_t msgType = inEv.status & 0xF0;
+                            const bool isNoteOff = (msgType == 0x80) || (msgType == 0x90 && inEv.data2 == 0);
+                            const bool isSustainUp = (msgType == 0xB0 && inEv.data1 == 64 && inEv.data2 < 64);
+
+                            if (isNoteOff && inEv.data1 < 128 && pad.recHeldNotes[static_cast<size_t>(inEv.data1)]) {
+                                pad.recHeldNotes[static_cast<size_t>(inEv.data1)] = false;
+                                if (pad.eventCount < kMaxMidiEventsPerPad) {
+                                    const int64_t relPos = std::clamp<int64_t>(
+                                        pad.tailWritePos + std::clamp(inEv.sampleOffset, 0, numSamples - 1),
+                                        1,
+                                        pad.lengthSamples - 1);
+                                    pad.events[static_cast<size_t>(pad.eventCount++)] = RecordedMidiEvent{
+                                        relPos, inEv.status, inEv.data1, 0
+                                    };
+                                }
+                            } else if (isSustainUp && pad.recSustainDown) {
+                                pad.recSustainDown = false;
+                                if (pad.eventCount < kMaxMidiEventsPerPad) {
+                                    const int64_t relPos = std::clamp<int64_t>(
+                                        pad.tailWritePos + std::clamp(inEv.sampleOffset, 0, numSamples - 1),
+                                        1,
+                                        pad.lengthSamples - 1);
+                                    pad.events[static_cast<size_t>(pad.eventCount++)] = RecordedMidiEvent{
+                                        relPos, inEv.status, 64, 0
+                                    };
+                                }
+                            }
+                        }
+                    }
+
+                    pad.tailWritePos += activeSamples;
+                    pad.tailCaptureRemainingSamples -= activeSamples;
+                    if (pad.tailCaptureRemainingSamples <= 0) {
+                        pad.tailCaptureRemainingSamples = 0;
+                        finalizeMidiTailReleasesRt(pad);
+                    }
+                }
             }
 
-            // Capture live incoming MIDI (excluding sourcePort == 1, KeyLab DAW port)
+            // Capture live incoming MIDI during Recording or Overdubbing
             if ((pad.state == PadState::Recording || pad.state == PadState::Overdubbing)
                 && incomingLiveMidi != nullptr && numIncomingMidi > 0) {
                 for (int i = 0; i < numIncomingMidi; ++i) {
@@ -278,18 +389,43 @@ void LooperEngine::processBlock(const juce::AudioBuffer<float>& inputAudioToCapt
                             inEv.data1,
                             inEv.data2
                         };
+                        if (pad.state == PadState::Recording) {
+                            const uint8_t msgType = inEv.status & 0xF0;
+                            if (msgType == 0x90 && inEv.data2 > 0 && inEv.data1 < 128) {
+                                pad.recHeldNotes[static_cast<size_t>(inEv.data1)] = true;
+                            } else if ((msgType == 0x80 || (msgType == 0x90 && inEv.data2 == 0)) && inEv.data1 < 128) {
+                                pad.recHeldNotes[static_cast<size_t>(inEv.data1)] = false;
+                            } else if (msgType == 0xB0 && inEv.data1 == 64) {
+                                pad.recSustainDown = (inEv.data2 >= 64);
+                            }
+                        }
                     }
                 }
             }
 
-            // Advance MIDI pad playhead and handle loop boundary transitions
+            // Advance MIDI pad playhead and handle sample-accurate wrap transitions
+            const int64_t prevPlayhead = pad.playheadSample;
             pad.playheadSample += activeSamples;
             if (pad.playheadSample >= pad.lengthSamples) {
                 if (pad.state == PadState::Recording) {
                     if (loopEnabled_) {
+                        const int64_t postWrapSamples = pad.playheadSample - pad.lengthSamples;
+                        const int wrapBlockOffset = blockStartOffset + static_cast<int>(pad.lengthSamples - prevPlayhead);
                         pad.state = PadState::Playing;
-                        pad.playheadSample %= pad.lengthSamples;
+                        pad.playheadSample = postWrapSamples % pad.lengthSamples;
+
+                        // Open 250 ms post-loop MIDI release overlap window so held chords decay into Bar 1
+                        pad.tailCaptureRemainingSamples = static_cast<int>(
+                            std::min<int64_t>(midiTailOverlapSamples_, std::max<int64_t>(1, pad.lengthSamples / 4)));
+                        pad.tailWritePos = pad.playheadSample;
+
+                        // CRITICAL: Immediately emit any recorded [0, postWrapSamples) Bar-1 downbeat events
+                        // on THIS exact block so the first loop restart never drops or delays Bar 1!
+                        if (postWrapSamples > 0) {
+                            emitMidiSegment(pad, 0, pad.playheadSample, wrapBlockOffset);
+                        }
                     } else {
+                        finalizeMidiTailReleasesRt(pad);
                         pad.state = PadState::Muted;
                         pad.playheadSample = 0;
                     }
@@ -305,6 +441,7 @@ void LooperEngine::processBlock(const juce::AudioBuffer<float>& inputAudioToCapt
         }
 
         // 3. Process Audio Pads (0..7 representing Pads 9..16)
+        const int preRollCap = seamCrossfadeSamples_;
         for (auto& pad : audioPads_) {
             if (pad.state == PadState::Empty || pad.state == PadState::Muted) {
                 continue;
@@ -316,7 +453,22 @@ void LooperEngine::processBlock(const juce::AudioBuffer<float>& inputAudioToCapt
             }
 
             for (int s = 0; s < numSamples; ++s) {
+                const float dryL = (inL != nullptr) ? inL[s] : 0.0f;
+                const float dryR = (inR != nullptr) ? inR[s] : 0.0f;
+
                 if (pad.state == PadState::CountIn) {
+                    // Continuously capture 20 ms pre-roll ring buffer right before Bar 1 sample 0
+                    // so the loop seam can use a true overlapping equal-power crossfade with ZERO silence dip!
+                    if (preRollCap > 0 && static_cast<int>(pad.preRollLeft.size()) >= preRollCap) {
+                        const auto prIdx = static_cast<size_t>(pad.preRollWritePos);
+                        pad.preRollLeft[prIdx] = dryL;
+                        pad.preRollRight[prIdx] = dryR;
+                        pad.preRollWritePos = (pad.preRollWritePos + 1) % preRollCap;
+                        if (pad.preRollFilled < preRollCap) {
+                            ++pad.preRollFilled;
+                        }
+                    }
+
                     if (pad.countInRemainingSamples > 0) {
                         --pad.countInRemainingSamples;
                         if (pad.countInRemainingSamples == 0) {
@@ -326,6 +478,9 @@ void LooperEngine::processBlock(const juce::AudioBuffer<float>& inputAudioToCapt
                                 std::min<int64_t>(maxAudioPadFrames_, bufferCap));
                             pad.playheadSample = 0;
                             pad.hasContent = false;
+                            pad.tailCaptureRemainingSamples = 0;
+                            pad.tailCaptureTotalSamples = 0;
+                            pad.tailWritePos = 0;
                             pad.state = (pad.lengthSamples > 0) ? PadState::Recording : PadState::Empty;
                         }
                         continue;
@@ -348,10 +503,7 @@ void LooperEngine::processBlock(const juce::AudioBuffer<float>& inputAudioToCapt
                     break;
                 }
 
-                const float dryL = (inL != nullptr) ? inL[s] : 0.0f;
-                const float dryR = (inR != nullptr) ? inR[s] : 0.0f;
                 const int64_t pos = pad.playheadSample;
-
                 if (pos >= 0 && pos < pad.lengthSamples && pos < bufferCap) {
                     const auto idx = static_cast<size_t>(pos);
                     if (pad.state == PadState::Recording) {
@@ -369,6 +521,20 @@ void LooperEngine::processBlock(const juce::AudioBuffer<float>& inputAudioToCapt
                             outR[s] += pad.right[idx];
                         }
                     } else if (pad.state == PadState::Playing && pad.hasContent) {
+                        // Blend natural post-loop decay tail (180 ms smooth cosine fade-out) into
+                        // the start of Bar 1 on the very first playback pass right after Recording finishes.
+                        // This eliminates dry cutting when chords/notes/reverb ring across the bar line!
+                        if (pad.tailCaptureRemainingSamples > 0 && pad.tailCaptureTotalSamples > 0) {
+                            const int elapsed = pad.tailCaptureTotalSamples - pad.tailCaptureRemainingSamples;
+                            const float progress = static_cast<float>(elapsed) / static_cast<float>(pad.tailCaptureTotalSamples);
+                            const float tailWeight = 0.5f * (1.0f + std::cos(juce::MathConstants<float>::pi * progress));
+                            const auto twIdx = static_cast<size_t>(pad.tailWritePos % pad.lengthSamples);
+                            pad.left[twIdx] += dryL * tailWeight;
+                            pad.right[twIdx] += dryR * tailWeight;
+                            ++pad.tailWritePos;
+                            --pad.tailCaptureRemainingSamples;
+                        }
+
                         if (outL != nullptr) {
                             outL[s] += pad.left[idx];
                         }
@@ -384,7 +550,15 @@ void LooperEngine::processBlock(const juce::AudioBuffer<float>& inputAudioToCapt
                         applyBoundaryCrossfadeRt(pad);
                         pad.state = loopEnabled_ ? PadState::Playing : PadState::Muted;
                         pad.playheadSample = 0;
-                        if (pad.state == PadState::Muted) {
+
+                        if (pad.state == PadState::Playing) {
+                            // Capture up to 180 ms of natural live decay/reverb tail wrapped over Bar 1
+                            const int tailLen = static_cast<int>(
+                                std::min<int64_t>(audioTailWrapSamples_, std::max<int64_t>(1, pad.lengthSamples / 4)));
+                            pad.tailCaptureTotalSamples = tailLen;
+                            pad.tailCaptureRemainingSamples = tailLen;
+                            pad.tailWritePos = 0;
+                        } else {
                             break;
                         }
                     } else if (pad.state == PadState::Playing || pad.state == PadState::Overdubbing) {
@@ -511,6 +685,11 @@ void LooperEngine::triggerPadRt(int padIndex, int activeInstrumentStrip, bool gl
                 pad.countInRemainingSamples = computeCountInSamples();
                 pad.ownerStrip = safeStrip;
                 pad.eventCount = 0;
+                pad.pickupCount = 0;
+                pad.recHeldNotes.fill(false);
+                pad.recSustainDown = false;
+                pad.tailCaptureRemainingSamples = 0;
+                pad.tailWritePos = 0;
                 pad.playheadSample = 0;
                 pad.state = PadState::CountIn;
                 isPlaying_ = true;
@@ -521,12 +700,16 @@ void LooperEngine::triggerPadRt(int padIndex, int activeInstrumentStrip, bool gl
                 pad.countInRemainingSamples = 0;
                 pad.playheadSample = 0;
                 pad.eventCount = 0;
+                pad.pickupCount = 0;
                 break;
 
             case PadState::Recording:
                 if (pad.playheadSample > 0 && pad.playheadSample < pad.lengthSamples) {
                     pad.lengthSamples = pad.playheadSample;
                 }
+                pad.tailCaptureRemainingSamples = static_cast<int>(
+                    std::min<int64_t>(midiTailOverlapSamples_, std::max<int64_t>(1, pad.lengthSamples / 4)));
+                pad.tailWritePos = 0;
                 pad.playheadSample = 0;
                 pad.state = PadState::Playing;
                 break;
@@ -558,6 +741,11 @@ void LooperEngine::triggerPadRt(int padIndex, int activeInstrumentStrip, bool gl
             pad.countInRemainingSamples = computeCountInSamples();
             pad.hasContent = false;
             pad.playheadSample = 0;
+            pad.preRollWritePos = 0;
+            pad.preRollFilled = 0;
+            pad.tailCaptureRemainingSamples = 0;
+            pad.tailCaptureTotalSamples = 0;
+            pad.tailWritePos = 0;
             pad.state = PadState::CountIn;
             isPlaying_ = true;
             break;
@@ -567,6 +755,7 @@ void LooperEngine::triggerPadRt(int padIndex, int activeInstrumentStrip, bool gl
             pad.countInRemainingSamples = 0;
             pad.playheadSample = 0;
             pad.hasContent = false;
+            pad.preRollFilled = 0;
             break;
 
         case PadState::Recording:
@@ -574,6 +763,10 @@ void LooperEngine::triggerPadRt(int padIndex, int activeInstrumentStrip, bool gl
                 pad.lengthSamples = pad.playheadSample;
             }
             applyBoundaryCrossfadeRt(pad);
+            pad.tailCaptureTotalSamples = static_cast<int>(
+                std::min<int64_t>(audioTailWrapSamples_, std::max<int64_t>(1, pad.lengthSamples / 4)));
+            pad.tailCaptureRemainingSamples = pad.tailCaptureTotalSamples;
+            pad.tailWritePos = 0;
             pad.playheadSample = 0;
             pad.state = PadState::Playing;
             break;
@@ -610,6 +803,10 @@ void LooperEngine::clearPadRt(int padIndex) noexcept {
         pad.playheadSample = 0;
         pad.countInRemainingSamples = 0;
         pad.eventCount = 0;
+        pad.pickupCount = 0;
+        pad.recHeldNotes.fill(false);
+        pad.recSustainDown = false;
+        pad.tailCaptureRemainingSamples = 0;
     } else {
         auto& pad = audioPads_[static_cast<size_t>(padIndex - kNumMidiLooperPads)];
         pad.state = PadState::Empty;
@@ -617,49 +814,51 @@ void LooperEngine::clearPadRt(int padIndex) noexcept {
         pad.playheadSample = 0;
         pad.countInRemainingSamples = 0;
         pad.hasContent = false;
+        pad.preRollFilled = 0;
+        pad.tailCaptureRemainingSamples = 0;
     }
 }
 
 void LooperEngine::setPadLengthBarsRt(int padIndex, int bars) noexcept {
-    const int clampedBars = clampLoopBars(bars);
+    const int clamped = clampLoopBars(bars);
 
     if (padIndex == -1) {
         for (auto& pad : midiPads_) {
             if (pad.state == PadState::Empty) {
-                pad.lengthBars = clampedBars;
+                pad.lengthBars = clamped;
             }
         }
         for (auto& pad : audioPads_) {
             if (pad.state == PadState::Empty) {
-                pad.lengthBars = clampedBars;
+                pad.lengthBars = clamped;
             }
         }
         return;
     }
 
-    if (padIndex >= 0 && padIndex < kNumMidiLooperPads) {
-        auto& pad = midiPads_[static_cast<size_t>(padIndex)];
-        if (pad.state == PadState::Empty) {
-            pad.lengthBars = clampedBars;
-        }
-    } else if (padIndex >= kNumMidiLooperPads && padIndex < kNumLooperPads) {
-        auto& pad = audioPads_[static_cast<size_t>(padIndex - kNumMidiLooperPads)];
-        if (pad.state == PadState::Empty) {
-            pad.lengthBars = clampedBars;
-        }
+    if (padIndex < 0 || padIndex >= kNumLooperPads) {
+        return;
+    }
+
+    if (padIndex < kNumMidiLooperPads) {
+        midiPads_[static_cast<size_t>(padIndex)].lengthBars = clamped;
+    } else {
+        audioPads_[static_cast<size_t>(padIndex - kNumMidiLooperPads)].lengthBars = clamped;
     }
 }
 
 void LooperEngine::setPlayingRt(bool shouldPlay) noexcept {
     isPlaying_ = shouldPlay;
+    if (!shouldPlay) {
+        stopAllRt();
+    }
 }
 
 void LooperEngine::stopAllRt() noexcept {
     isPlaying_ = false;
     transportSamplePos_ = 0;
-    clickSamplesRemaining_ = 0;
-    clickPhase_ = 0.0f;
     lastBeatIndex_ = -1;
+    clickSamplesRemaining_ = 0;
 
     for (auto& pad : midiPads_) {
         if (pad.state == PadState::CountIn || pad.state == PadState::Recording) {
@@ -669,8 +868,10 @@ void LooperEngine::stopAllRt() noexcept {
         } else if (pad.state == PadState::Playing || pad.state == PadState::Overdubbing) {
             pad.state = PadState::Muted;
         }
-        pad.countInRemainingSamples = 0;
         pad.playheadSample = 0;
+        pad.countInRemainingSamples = 0;
+        pad.pickupCount = 0;
+        pad.tailCaptureRemainingSamples = 0;
     }
 
     for (auto& pad : audioPads_) {
@@ -681,8 +882,10 @@ void LooperEngine::stopAllRt() noexcept {
         } else if (pad.state == PadState::Playing || pad.state == PadState::Overdubbing) {
             pad.state = PadState::Muted;
         }
-        pad.countInRemainingSamples = 0;
         pad.playheadSample = 0;
+        pad.countInRemainingSamples = 0;
+        pad.preRollFilled = 0;
+        pad.tailCaptureRemainingSamples = 0;
     }
 }
 
@@ -704,6 +907,48 @@ void LooperEngine::setLoopEnabledRt(bool enabled) noexcept {
     loopEnabled_ = enabled;
 }
 
+void LooperEngine::finalizeMidiTailReleasesRt(MidiPadSlot& pad) noexcept {
+    if (pad.lengthSamples <= 1) {
+        pad.recHeldNotes.fill(false);
+        pad.recSustainDown = false;
+        return;
+    }
+
+    const int64_t safeReleasePos = std::clamp<int64_t>(
+        pad.tailWritePos,
+        1,
+        pad.lengthSamples - 1);
+
+    for (size_t note = 0; note < 128; ++note) {
+        if (pad.recHeldNotes[note]) {
+            pad.recHeldNotes[note] = false;
+            if (pad.eventCount < kMaxMidiEventsPerPad) {
+                pad.events[static_cast<size_t>(pad.eventCount++)] = RecordedMidiEvent{
+                    safeReleasePos,
+                    0x80,
+                    static_cast<uint8_t>(note),
+                    0
+                };
+            }
+        }
+    }
+
+    if (pad.recSustainDown) {
+        pad.recSustainDown = false;
+        if (pad.eventCount < kMaxMidiEventsPerPad) {
+            pad.events[static_cast<size_t>(pad.eventCount++)] = RecordedMidiEvent{
+                safeReleasePos,
+                0xB0,
+                64,
+                0
+            };
+        }
+    }
+}
+
+// True overlapping equal-power seam crossfade (20 ms) using the captured pre-roll audio
+// right before Bar 1 sample 0. Unlike a fade-to-zero dip, this preserves continuous energy
+// (cos^2 + sin^2 = 1.0) right across the loop restart seam with zero click and zero dry cut.
 void LooperEngine::applyBoundaryCrossfadeRt(AudioPadSlot& pad) noexcept {
     const int64_t bufferCap = static_cast<int64_t>(std::min(pad.left.size(), pad.right.size()));
     const int64_t len = std::min(pad.lengthSamples, bufferCap);
@@ -711,23 +956,50 @@ void LooperEngine::applyBoundaryCrossfadeRt(AudioPadSlot& pad) noexcept {
         return;
     }
 
-    const int fadeLen = static_cast<int>(std::min<int64_t>(crossfadeSamples_, len / 2));
-    if (fadeLen <= 0) {
+    const int preRollCap = static_cast<int>(std::min(pad.preRollLeft.size(), pad.preRollRight.size()));
+    const int availablePreRoll = std::min(pad.preRollFilled, preRollCap);
+    const int fadeLen = static_cast<int>(std::min<int64_t>(
+        std::max(crossfadeSamples_, seamCrossfadeSamples_),
+        len / 4));
+    if (fadeLen <= 1) {
         return;
     }
 
-    const float denom = static_cast<float>(fadeLen);
-    for (int i = 0; i < fadeLen; ++i) {
-        const float fadeIn = static_cast<float>(i) / denom;
-        const float fadeOut = static_cast<float>(fadeLen - 1 - i) / denom;
+    const float halfPi = juce::MathConstants<float>::halfPi;
+    const float denom = static_cast<float>(fadeLen - 1);
 
-        const auto headIdx = static_cast<size_t>(i);
-        const auto tailIdx = static_cast<size_t>(len - fadeLen + i);
+    if (availablePreRoll >= fadeLen) {
+        // Blend the last fadeLen samples of the loop seamlessly into the pre-roll audio
+        // that immediately preceded sample 0 (so sample[len - 1] flows continuously into sample[0]).
+        const int startPreRollIdx = (pad.preRollWritePos - fadeLen + preRollCap) % preRollCap;
+        for (int i = 0; i < fadeLen; ++i) {
+            const float t = static_cast<float>(i) / denom;
+            const float fadeOut = std::cos(t * halfPi); // 1.0 -> 0.0 (equal-power)
+            const float fadeIn = std::sin(t * halfPi);  // 0.0 -> 1.0 (equal-power)
 
-        pad.left[headIdx] *= fadeIn;
-        pad.right[headIdx] *= fadeIn;
-        pad.left[tailIdx] *= fadeOut;
-        pad.right[tailIdx] *= fadeOut;
+            const auto tailIdx = static_cast<size_t>(len - fadeLen + i);
+            const auto preIdx = static_cast<size_t>((startPreRollIdx + i) % preRollCap);
+
+            pad.left[tailIdx] = pad.left[tailIdx] * fadeOut + pad.preRollLeft[preIdx] * fadeIn;
+            pad.right[tailIdx] = pad.right[tailIdx] * fadeOut + pad.preRollRight[preIdx] * fadeIn;
+        }
+    } else {
+        // Fallback if no pre-roll was captured: overlap-blend tail into head smoothly (no dip to zero)
+        for (int i = 0; i < fadeLen; ++i) {
+            const float t = static_cast<float>(i) / denom;
+            const float fadeOut = std::cos(t * halfPi);
+            const float fadeIn = std::sin(t * halfPi);
+
+            const auto headIdx = static_cast<size_t>(i);
+            const auto tailIdx = static_cast<size_t>(len - fadeLen + i);
+
+            const float tailL = pad.left[tailIdx];
+            const float tailR = pad.right[tailIdx];
+            pad.left[headIdx] = pad.left[headIdx] * fadeIn + tailL * fadeOut;
+            pad.right[headIdx] = pad.right[headIdx] * fadeIn + tailR * fadeOut;
+            pad.left[tailIdx] = tailL * fadeOut;
+            pad.right[tailIdx] = tailR * fadeOut;
+        }
     }
 }
 
@@ -767,16 +1039,13 @@ StemExportResult LooperEngine::exportActiveStems(const juce::File& baseRecording
 
     const juce::String timestamp = juce::Time::getCurrentTime().formatted("%Y%m%d_%H%M%S");
     const juce::File outDir = baseRecordingsDir.getChildFile(timestamp);
-    const juce::Result dirRes = outDir.createDirectory();
+    const auto dirRes = outDir.createDirectory();
     if (dirRes.failed()) {
-        result.success = false;
-        result.errorMessage = dirRes.getErrorMessage().toStdString();
+        result.errorMessage = "Failed to create export directory: " + dirRes.getErrorMessage().toStdString();
         return result;
     }
-    result.outputDirectory = outDir.getFullPathName().toStdString();
 
-    const double safeSampleRate = (sampleRate_ > 0.0) ? sampleRate_ : kDefaultSampleRate;
-    const double safeBpm = (bpm_ > 0.0) ? bpm_ : 120.0;
+    result.outputDirectory = outDir.getFullPathName().toStdString();
 
     juce::WavAudioFormat wavFormat;
 
@@ -786,52 +1055,46 @@ StemExportResult LooperEngine::exportActiveStems(const juce::File& baseRecording
             continue;
         }
 
-        const int64_t bufferCap = static_cast<int64_t>(std::min(pad.left.size(), pad.right.size()));
-        const int numFrames = static_cast<int>(std::min<int64_t>(pad.lengthSamples, bufferCap));
-        if (numFrames <= 0) {
+        const int64_t cap = static_cast<int64_t>(std::min(pad.left.size(), pad.right.size()));
+        const int framesToWrite = static_cast<int>(std::min(pad.lengthSamples, cap));
+        if (framesToWrite <= 0) {
             continue;
         }
 
-        juce::AudioBuffer<float> buffer(2, numFrames);
-        std::copy_n(pad.left.data(), static_cast<size_t>(numFrames), buffer.getWritePointer(0));
-        std::copy_n(pad.right.data(), static_cast<size_t>(numFrames), buffer.getWritePointer(1));
+        const int padNumber = kNumMidiLooperPads + i + 1; // 09..16
+        const juce::String fileName = "pad_" + juce::String(padNumber).paddedLeft('0', 2) + "_audio.wav";
+        const juce::File wavFile = outDir.getChildFile(fileName);
+        wavFile.deleteFile();
 
-        const juce::String filename = juce::String::formatted("pad_%02d_audio.wav", 9 + i);
-        const juce::File wavFile = outDir.getChildFile(filename);
-        if (wavFile.existsAsFile()) {
-            wavFile.deleteFile();
-        }
-
-        auto fos = wavFile.createOutputStream();
-        if (fos == nullptr || !fos->openedOk()) {
-            result.success = false;
-            result.errorMessage = "Failed to open WAV output file: " + wavFile.getFullPathName().toStdString();
+        auto stream = std::unique_ptr<juce::OutputStream>(wavFile.createOutputStream());
+        if (stream == nullptr) {
+            result.errorMessage = "Failed to open WAV output stream: " + wavFile.getFullPathName().toStdString();
             return result;
         }
 
-        std::unique_ptr<juce::OutputStream> stream = std::move(fos);
-        const auto options = juce::AudioFormatWriterOptions()
-                                 .withSampleRate(safeSampleRate)
-                                 .withNumChannels(2)
-                                 .withBitsPerSample(24);
+        auto options = juce::AudioFormatWriterOptions()
+                           .withSampleRate(sampleRate_)
+                           .withNumChannels(2)
+                           .withBitsPerSample(24);
         auto writer = wavFormat.createWriterFor(stream, options);
         if (writer == nullptr) {
-            result.success = false;
             result.errorMessage = "Failed to create 24-bit WAV writer for: " + wavFile.getFullPathName().toStdString();
             return result;
         }
 
-        if (!writer->writeFromAudioSampleBuffer(buffer, 0, numFrames)) {
-            result.success = false;
-            result.errorMessage = "Failed writing WAV audio data to: " + wavFile.getFullPathName().toStdString();
+        const float* channels[2] = {pad.left.data(), pad.right.data()};
+        if (!writer->writeFromFloatArrays(channels, 2, framesToWrite)) {
+            result.errorMessage = "Failed writing WAV samples for: " + wavFile.getFullPathName().toStdString();
             return result;
         }
 
         ++result.wavFilesWritten;
     }
 
-    const int microsecondsPerQuarter = static_cast<int>(std::llround(60000000.0 / safeBpm));
-    const double ticksPerSample = (safeBpm / 60.0) * static_cast<double>(kExportMidiPpqn) / safeSampleRate;
+    const double safeBpm = (bpm_ > 0.0) ? bpm_ : 120.0;
+    const double safeSampleRate = (sampleRate_ > 0.0) ? sampleRate_ : kDefaultSampleRate;
+    const double microsecondsPerQuarter = 60000000.0 / safeBpm;
+    const double ticksPerSample = (static_cast<double>(kExportMidiPpqn) * safeBpm) / (60.0 * safeSampleRate);
 
     for (int i = 0; i < kNumMidiLooperPads; ++i) {
         const auto& pad = midiPads_[static_cast<size_t>(i)];
@@ -839,52 +1102,41 @@ StemExportResult LooperEngine::exportActiveStems(const juce::File& baseRecording
             continue;
         }
 
+        juce::MidiMessageSequence track;
+        track.addEvent(juce::MidiMessage::tempoMetaEvent(static_cast<int>(std::llround(microsecondsPerQuarter))), 0.0);
+
+        for (int e = 0; e < pad.eventCount; ++e) {
+            const auto& ev = pad.events[static_cast<size_t>(e)];
+            const double tickPos = std::max(0.0, static_cast<double>(ev.sampleInLoop) * ticksPerSample);
+            const uint8_t msgType = ev.status & 0xF0;
+
+            juce::MidiMessage midiMsg;
+            if (msgType == 0xC0 || msgType == 0xD0) {
+                midiMsg = juce::MidiMessage(ev.status, ev.data1);
+            } else {
+                midiMsg = juce::MidiMessage(ev.status, ev.data1, ev.data2);
+            }
+            track.addEvent(midiMsg, tickPos);
+        }
+
+        track.sort();
+        track.updateMatchedPairs();
+
         juce::MidiFile midiFile;
         midiFile.setTicksPerQuarterNote(kExportMidiPpqn);
-
-        juce::MidiMessageSequence track;
-        auto tempoEvent = juce::MidiMessage::tempoMetaEvent(microsecondsPerQuarter);
-        tempoEvent.setTimeStamp(0.0);
-        track.addEvent(tempoEvent);
-
-        const int count = std::min(pad.eventCount, kMaxMidiEventsPerPad);
-        for (int e = 0; e < count; ++e) {
-            const auto& ev = pad.events[static_cast<size_t>(e)];
-            const double tick = std::max(0.0, static_cast<double>(ev.sampleInLoop) * ticksPerSample);
-            const uint8_t raw[3] = { ev.status, ev.data1, ev.data2 };
-            const uint8_t msgType = static_cast<uint8_t>(ev.status & 0xF0u);
-            const int msgLen = (msgType == 0xC0u || msgType == 0xD0u) ? 2 : 3;
-            track.addEvent(juce::MidiMessage(raw, msgLen, tick));
-        }
-
-        const double endTick = std::max(0.0, static_cast<double>(pad.lengthSamples) * ticksPerSample);
-        auto eotEvent = juce::MidiMessage::endOfTrack();
-        eotEvent.setTimeStamp(endTick);
-        track.addEvent(eotEvent);
-
-        track.updateMatchedPairs();
-        track.sort();
         midiFile.addTrack(track);
 
-        const juce::String filename = juce::String::formatted("pad_%02d_midi.mid", 1 + i);
-        const juce::File midFile = outDir.getChildFile(filename);
-        if (midFile.existsAsFile()) {
-            midFile.deleteFile();
-        }
+        const int padNumber = i + 1; // 01..08
+        const juce::String fileName = "pad_" + juce::String(padNumber).paddedLeft('0', 2) + "_midi.mid";
+        const juce::File midFile = outDir.getChildFile(fileName);
+        midFile.deleteFile();
 
-        auto fos = midFile.createOutputStream();
-        if (fos == nullptr || !fos->openedOk()) {
-            result.success = false;
-            result.errorMessage = "Failed to open MIDI output file: " + midFile.getFullPathName().toStdString();
+        auto stream = midFile.createOutputStream();
+        if (stream == nullptr || !midiFile.writeTo(*stream)) {
+            result.errorMessage = "Failed writing MIDI stem: " + midFile.getFullPathName().toStdString();
             return result;
         }
 
-        if (!midiFile.writeTo(*fos, 1)) {
-            result.success = false;
-            result.errorMessage = "Failed writing MIDI file: " + midFile.getFullPathName().toStdString();
-            return result;
-        }
-        fos->flush();
         ++result.midiFilesWritten;
     }
 

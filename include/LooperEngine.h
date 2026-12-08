@@ -76,6 +76,8 @@ public:
     StemExportResult exportActiveStems(const juce::File& baseRecordingsDir) const;
 
 private:
+    static constexpr int kMaxPickupMidiEvents = 32;
+
     struct MidiPadSlot {
         PadState state = PadState::Empty;
         int lengthBars = 4;
@@ -85,6 +87,16 @@ private:
         int countInRemainingSamples = 0;
         int eventCount = 0;
         std::array<RecordedMidiEvent, kMaxMidiEventsPerPad> events{};
+
+        // Continuity buffers (zero runtime allocations):
+        // - pickupEvents captures early Bar-1 hits in the last ~80 ms of count-in
+        // - tailCaptureRemainingSamples captures Note-Off / CC64 releases for ~250 ms past wrap
+        int pickupCount = 0;
+        std::array<RecordedMidiEvent, kMaxPickupMidiEvents> pickupEvents{};
+        std::array<bool, 128> recHeldNotes{};
+        bool recSustainDown = false;
+        int tailCaptureRemainingSamples = 0;
+        int64_t tailWritePos = 0;
     };
 
     struct AudioPadSlot {
@@ -97,13 +109,29 @@ private:
         // Pre-allocated stereo float buffers (resized once in prepare(), never in processBlock)
         std::vector<float> left;
         std::vector<float> right;
+
+        // Pre-roll ring buffer (20 ms before sample 0) for true equal-power overlapping seam crossfade
+        std::vector<float> preRollLeft;
+        std::vector<float> preRollRight;
+        int preRollWritePos = 0;
+        int preRollFilled = 0;
+
+        // Post-loop tail wrap-around (180 ms smooth cosine decay blended over Bar 1)
+        int tailCaptureRemainingSamples = 0;
+        int tailCaptureTotalSamples = 0;
+        int64_t tailWritePos = 0;
     };
 
     void applyBoundaryCrossfadeRt(AudioPadSlot& pad) noexcept;
+    void finalizeMidiTailReleasesRt(MidiPadSlot& pad) noexcept;
     void renderMetronomeSampleRt(float& outL, float& outR, bool isDownbeat) noexcept;
 
     double sampleRate_ = kDefaultSampleRate;
     int crossfadeSamples_ = kCrossfadeSamplesAt48k;
+    int seamCrossfadeSamples_ = 960;    // 20 ms true overlapping crossfade at 48 kHz
+    int audioTailWrapSamples_ = 8640;   // 180 ms smooth tail wrap-around at 48 kHz
+    int midiPickupWindowSamples_ = 3840; // 80 ms early Bar-1 pickup window at 48 kHz
+    int midiTailOverlapSamples_ = 12000; // 250 ms post-boundary release/sustain overlap at 48 kHz
     int maxAudioPadFrames_ = kMaxAudioPadSeconds * 48000;
 
     double bpm_ = 120.0;
