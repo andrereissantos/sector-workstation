@@ -1165,10 +1165,17 @@
     if (!incoming || typeof incoming !== "object") return;
 
     if (typeof incoming.audioConnected === "boolean") currentState.audioConnected = incoming.audioConnected;
-    if (incoming.audioDevice !== undefined) currentState.audioDevice = String(incoming.audioDevice);
+    if (incoming.audioDevice !== undefined) {
+      currentState.audioDevice = String(incoming.audioDevice);
+      currentState.audioConnected = currentState.audioDevice.length > 0 && currentState.audioDevice !== "No Audio Device";
+    }
     if (typeof incoming.midiConnected === "boolean") currentState.midiConnected = incoming.midiConnected;
     if (typeof incoming.keylabConnected === "boolean") currentState.midiConnected = incoming.keylabConnected;
     if (incoming.midiDevice !== undefined) currentState.midiDevice = String(incoming.midiDevice);
+    if (incoming.midiPort !== undefined) {
+      currentState.midiDevice = String(incoming.midiPort);
+      currentState.midiConnected = currentState.midiDevice.length > 0 && currentState.midiDevice !== "Not Connected";
+    }
 
     if (incoming.lcdLine1 !== undefined) currentState.lcdLine1 = String(incoming.lcdLine1);
     if (incoming.lcdLine2 !== undefined) currentState.lcdLine2 = String(incoming.lcdLine2);
@@ -1187,6 +1194,7 @@
     if (typeof incoming.metronome === "boolean") currentState.metronomeEnabled = incoming.metronome;
     if (typeof incoming.multiLayer === "boolean") currentState.multiLayer = incoming.multiLayer;
     if (typeof incoming.multiLayerEnabled === "boolean") currentState.multiLayer = incoming.multiLayerEnabled;
+    if (typeof incoming.multiLayerMode === "boolean") currentState.multiLayer = incoming.multiLayerMode;
     if (incoming.activeScene !== undefined) currentState.activeScene = incoming.activeScene;
     if (incoming.currentScene !== undefined) currentState.activeScene = incoming.currentScene;
 
@@ -1224,6 +1232,7 @@
 
         if (inc.icon !== undefined) dst.icon = String(inc.icon);
         if (inc.color !== undefined) dst.color = String(inc.color);
+        else if (inc.colorHex !== undefined) dst.color = String(inc.colorHex);
 
         const draggingGain = activeDrag && activeDrag.type === "stripGain" && activeDrag.stripIndex === i;
         if (!draggingGain) {
@@ -1243,6 +1252,7 @@
         else if (typeof inc.isMuted === "boolean") dst.muted = inc.isMuted;
 
         if (typeof inc.solo === "boolean") dst.solo = inc.solo;
+        else if (typeof inc.soloed === "boolean") dst.solo = inc.soloed;
         else if (typeof inc.isSolo === "boolean") dst.solo = inc.isSolo;
 
         if (typeof inc.armed === "boolean") dst.armed = inc.armed;

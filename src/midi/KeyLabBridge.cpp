@@ -34,6 +34,7 @@ constexpr int kDawSelectMaxB = 0x29;
 constexpr int kDawSelectMasterB = 0x2A;
 constexpr int kDawSelectMasterC = 0x32; // 50 (KeyLab MkII Master/Select 9 in MCU modes)
 constexpr int kDawSelectMasterD = 0x33; // 51
+constexpr int kDawCommandRead = 0x4A;   // 74 (KeyLab DAW Command Center "Read" -> Multi toggle fallback)
 
 constexpr int kDawTransportLoop = 0x56;      // 86
 constexpr int kDawTransportMetronome = 0x59; // 89
@@ -117,6 +118,8 @@ void KeyLabBridge::start() {
     lastHuiZone_ = -1;
     postBootResyncDone_ = false;
     selectResyncCountdown_.store(0, std::memory_order_relaxed);
+    heldSelectButtons_.fill(false);
+    chordLayerTriggered_ = false;
 
     sendLcdIfDirty("SECTOR", "WORKSTATION");
     startTimeMs_ = juce::Time::currentTimeMillis();
@@ -200,6 +203,18 @@ void KeyLabBridge::handleIncomingMidiMessage(juce::MidiInput* source,
 }
 
 void KeyLabBridge::handleMidiPortMessage(const juce::MidiMessage& msg) {
+    // Check Arturia KeyLab SysEx button press on MIDI port (e.g. Multi button ID 0x2A)
+    if (msg.isSysEx()) {
+        const uint8_t* raw = msg.getRawData();
+        const int sz = msg.getRawDataSize();
+        if (raw != nullptr && sz >= 12 &&
+            raw[0] == 0xF0 && raw[1] == 0x00 && raw[2] == 0x20 && raw[3] == 0x6B &&
+            raw[4] == 0x7F && raw[5] == 0x42 && raw[9] == kLedSelectMaster && raw[10] >= 0x40) {
+            handleMultiModeToggle();
+        }
+        return;
+    }
+
     if (msg.isNoteOn(false) && msg.getVelocity() > 0 && msg.getChannel() == kMidiPortChannelPads) {
         const int note = msg.getNoteNumber();
         if (note >= kPadBaseNote && note <= kPadMaxNote) {
@@ -233,6 +248,11 @@ void KeyLabBridge::handleMidiPortMessage(const juce::MidiMessage& msg) {
             controlToAudioFifo_.push(cmd);
             return;
         }
+        // Arturia MIDI-port Multi button CC fallback (CC 30 or CC 112)
+        if ((cc == 30 || cc == 112) && msg.getControllerValue() >= 64) {
+            handleMultiModeToggle();
+            return;
+        }
     }
 
     if (msg.isNoteOnOrOff() || msg.isController() || msg.isPitchWheel() ||
@@ -253,6 +273,26 @@ void KeyLabBridge::handleMidiPortMessage(const juce::MidiMessage& msg) {
 }
 
 void KeyLabBridge::handleDawPortMessage(const juce::MidiMessage& msg) {
+    // 0. Arturia SysEx button reports on DAW port (e.g. Multi button ID 0x2A)
+    if (msg.isSysEx()) {
+        const uint8_t* raw = msg.getRawData();
+        const int sz = msg.getRawDataSize();
+        if (raw != nullptr && sz >= 12 &&
+            raw[0] == 0xF0 && raw[1] == 0x00 && raw[2] == 0x20 && raw[3] == 0x6B &&
+            raw[4] == 0x7F && raw[5] == 0x42 && raw[9] == kLedSelectMaster && raw[10] >= 0x40) {
+            handleMultiModeToggle();
+        }
+        if (raw != nullptr && sz >= 3) {
+            RtMidiEvent dbg{};
+            dbg.status = 0xF0;
+            dbg.data1 = (sz > 9) ? raw[9] : raw[1];
+            dbg.data2 = (sz > 10) ? raw[10] : raw[2];
+            dbg.sourcePort = 1;
+            dawDebugLogFifo_.push(dbg);
+        }
+        return;
+    }
+
     // 1. MCU 14-bit Pitch Wheel Faders (Ch 1..8 -> Strips 1..8, Ch 9 -> Master)
     if (msg.isPitchWheel()) {
         const int channel = msg.getChannel();
@@ -364,10 +404,7 @@ void KeyLabBridge::handleDawPortMessage(const juce::MidiMessage& msg) {
                 return;
             }
             if (cc == 30 || cc == 112) {
-                ControlCommand cmd;
-                cmd.type = ControlCommandType::SetMultiLayerMode;
-                cmd.boolValue = !telemetry_.multiLayerMode.load(std::memory_order_relaxed);
-                controlToAudioFifo_.push(cmd);
+                handleMultiModeToggle();
                 return;
             }
         }
@@ -377,15 +414,26 @@ void KeyLabBridge::handleDawPortMessage(const juce::MidiMessage& msg) {
     // 3. MCU / Arturia DAW Note-On and Note-Off button events
     // On KeyLab 88 MkII, releasing a Select button causes internal MCU firmware to overwrite
     // Select LEDs locally; schedule a paced RGB re-assert ~66 ms after any Select key-down/key-up.
+    // Also track physical Select 1..6 holds to support Chorded Hold+Tap MULTI layering!
     if (msg.isNoteOnOrOff()) {
         const int n = msg.getNoteNumber();
+        const bool isRelease = msg.isNoteOff() || (msg.isNoteOn(false) && msg.getVelocity() == 0);
         const bool isSelectBtn =
             (n >= kDawSelectBaseA && n <= kDawSelectMaxA) ||
             (n >= kDawSelectBaseB && n <= kDawSelectMaxB) ||
             n == kDawSelectMasterA || n == kDawSelectMasterB ||
-            n == kDawSelectMasterC || n == kDawSelectMasterD;
+            n == kDawSelectMasterC || n == kDawSelectMasterD ||
+            n == kDawCommandRead;
         if (isSelectBtn) {
             selectResyncCountdown_.store(2, std::memory_order_release);
+        }
+        if (isRelease) {
+            if (n >= kDawSelectBaseA && n <= kDawSelectMaxA) {
+                handleSelectButtonRelease(n - kDawSelectBaseA);
+            } else if (n >= kDawSelectBaseB && n <= kDawSelectMaxB) {
+                handleSelectButtonRelease(n - kDawSelectBaseB);
+            }
+            return;
         }
     }
 
@@ -423,13 +471,11 @@ void KeyLabBridge::handleDawPortMessage(const juce::MidiMessage& msg) {
         return;
     }
 
-    // Select 9 / Master (toggles Exclusive vs Multi-Layer mode)
+    // Select 9 / Master / Multi OR DAW Command Center "Read" (0x4A) toggles Exclusive vs Multi-Layer mode
     if (note == kDawSelectMasterA || note == kDawSelectMasterB ||
-        note == kDawSelectMasterC || note == kDawSelectMasterD) {
-        ControlCommand cmd;
-        cmd.type = ControlCommandType::SetMultiLayerMode;
-        cmd.boolValue = !telemetry_.multiLayerMode.load(std::memory_order_relaxed);
-        controlToAudioFifo_.push(cmd);
+        note == kDawSelectMasterC || note == kDawSelectMasterD ||
+        note == kDawCommandRead) {
+        handleMultiModeToggle();
         return;
     }
 
@@ -459,6 +505,15 @@ void KeyLabBridge::handleDawPortMessage(const juce::MidiMessage& msg) {
     }
 }
 
+void KeyLabBridge::handleMultiModeToggle() {
+    const bool nextMulti = !telemetry_.multiLayerMode.load(std::memory_order_relaxed);
+    ControlCommand cmd;
+    cmd.type = ControlCommandType::SetMultiLayerMode;
+    cmd.boolValue = nextMulti;
+    controlToAudioFifo_.push(cmd);
+    selectResyncCountdown_.store(2, std::memory_order_release);
+}
+
 void KeyLabBridge::handleSelectButtonPress(int selectIndex) {
     if (selectIndex < 0 || selectIndex >= kNumStrips) {
         return;
@@ -467,10 +522,29 @@ void KeyLabBridge::handleSelectButtonPress(int selectIndex) {
     const auto idxU = static_cast<size_t>(selectIndex);
 
     if (selectIndex < kNumInstrumentStrips) {
-        // Strips 1..6 (Virtual Instruments): exclusive arming or multi-layer toggle
-        const bool multiLayer = telemetry_.multiLayerMode.load(std::memory_order_relaxed);
+        // Chorded Hold + Tap layering: if another Select 1..6 button is already held down,
+        // automatically enable MULTI mode and arm both instruments simultaneously!
+        bool anotherSelectHeld = false;
+        for (size_t s = 0; s < static_cast<size_t>(kNumInstrumentStrips); ++s) {
+            if (s != idxU && heldSelectButtons_[s]) {
+                anotherSelectHeld = true;
+                break;
+            }
+        }
+        heldSelectButtons_[idxU] = true;
+
+        bool multiLayer = telemetry_.multiLayerMode.load(std::memory_order_relaxed);
+        if (anotherSelectHeld && !multiLayer) {
+            multiLayer = true;
+            chordLayerTriggered_ = true;
+            ControlCommand multiCmd;
+            multiCmd.type = ControlCommandType::SetMultiLayerMode;
+            multiCmd.boolValue = true;
+            controlToAudioFifo_.push(multiCmd);
+        }
+
         const bool wasArmed = telemetry_.strips[idxU].armed.load(std::memory_order_relaxed);
-        const bool nextArmed = multiLayer ? !wasArmed : true;
+        const bool nextArmed = (anotherSelectHeld) ? true : (multiLayer ? !wasArmed : true);
 
         ControlCommand armCmd;
         armCmd.type = ControlCommandType::SetStripArmed;
@@ -499,6 +573,22 @@ void KeyLabBridge::handleSelectButtonPress(int selectIndex) {
     selectCmd.type = ControlCommandType::SelectActiveStrip;
     selectCmd.targetIndex = selectIndex;
     controlToAudioFifo_.push(selectCmd);
+}
+
+void KeyLabBridge::handleSelectButtonRelease(int selectIndex) {
+    if (selectIndex >= 0 && selectIndex < kNumInstrumentStrips) {
+        heldSelectButtons_[static_cast<size_t>(selectIndex)] = false;
+    }
+    bool anyHeld = false;
+    for (bool h : heldSelectButtons_) {
+        if (h) {
+            anyHeld = true;
+            break;
+        }
+    }
+    if (!anyHeld) {
+        chordLayerTriggered_ = false;
+    }
 }
 
 void KeyLabBridge::handleMuteButtonPress(int stripIndex) {
@@ -673,11 +763,27 @@ void KeyLabBridge::timerCallback() {
                    color);
     }
 
-    // Select 9 / Master LED (0x2A): Bright cyan/white when MULTI mode is ON, cleanly OFF when Single mode.
+    // Select 9 / Master / Multi LED (0x2A) + DAW Command Center "Read" LED (MCU 0x4A):
+    // Bright when MULTI mode is ON, cleanly OFF when Single mode.
     const bool multiLayer = telemetry_.multiLayerMode.load(std::memory_order_relaxed);
     const RgbColor masterColor = multiLayer
         ? RgbColor{0x0A, 0x1F, 0x1F}
         : RgbColor{0x00, 0x00, 0x00};
+    const bool masterWasValid = ledCacheValid_[kLedSlotSelectMaster];
+    const bool masterChanged = !masterWasValid || !(ledCache_[kLedSlotSelectMaster] == masterColor);
+    if (masterChanged && sentThisTick < kMaxLedSysExPerTick) {
+        // Also drive monochrome SysEx for 0x2A (some KeyLab MkII revisions treat 0x2A as monochrome white)
+        // and MCU Note 0x4A LED for the DAW Command Center "Read" button.
+        const std::array<uint8_t, 12> mono2a = {
+            0xF0, 0x00, 0x20, 0x6B, 0x7F, 0x42, 0x02, 0x00, 0x10, kLedSelectMaster,
+            static_cast<uint8_t>(multiLayer ? 0x7F : 0x00), 0xF7
+        };
+        sendRawSysExToKeyLab(mono2a.data(), mono2a.size());
+        if (dawOutput_ != nullptr) {
+            dawOutput_->sendMessageNow(juce::MidiMessage::noteOn(
+                1, kDawCommandRead, static_cast<uint8_t>(multiLayer ? 0x7F : 0x00)));
+        }
+    }
     trySendLed(kLedSlotSelectMaster, kLedSelectMaster, masterColor);
 
     // Pad 1..16 LEDs (0x70..0x7F)

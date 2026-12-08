@@ -54,9 +54,11 @@ private:
     void handleMidiPortMessage(const juce::MidiMessage& msg);
     void handleDawPortMessage(const juce::MidiMessage& msg);
     void handleSelectButtonPress(int selectIndex);
+    void handleSelectButtonRelease(int selectIndex);
     void handleMuteButtonPress(int stripIndex);
     void handleSoloButtonPress(int stripIndex);
     void handleRecButtonPress(int stripIndex);
+    void handleMultiModeToggle();
     void handleStopButtonPress();
     void checkAndReconnectPorts();
 
@@ -87,6 +89,9 @@ private:
     uint32_t timerTickCount_ = 0;
     bool postBootResyncDone_ = false;
     std::atomic<int> selectResyncCountdown_{0};
+    // Tracks currently held physical Select 1..6 buttons for chorded Hold+Tap MULTI layering
+    std::array<bool, kNumInstrumentStrips> heldSelectButtons_{};
+    bool chordLayerTriggered_ = false;
 
     // Dirty-flag caches (message thread only)
     std::string lastLcdLine1_;
