@@ -209,11 +209,14 @@ private:
 
 } // namespace
 
-// Floating native AudioUnit GUI window ("Tweak Sound")
+// Floating native AudioUnit/VST3 GUI window ("Tweak Sound")
 class AudioEngine::PluginEditorWindow final : public juce::DocumentWindow {
 public:
-    PluginEditorWindow(const juce::String& title, juce::AudioProcessorEditor* editor)
-        : juce::DocumentWindow(title, juce::Colour(0xff141720), juce::DocumentWindow::closeButton) {
+    PluginEditorWindow(const juce::String& title,
+                       juce::AudioProcessorEditor* editor,
+                       std::function<void()> onClose)
+        : juce::DocumentWindow(title, juce::Colour(0xff141720), juce::DocumentWindow::closeButton),
+          onClose_(std::move(onClose)) {
         setUsingNativeTitleBar(true);
         setContentOwned(editor, true);
         setResizable(editor->isResizable(), false);
@@ -223,7 +226,13 @@ public:
 
     void closeButtonPressed() override {
         setVisible(false);
+        if (onClose_) {
+            onClose_();
+        }
     }
+
+private:
+    std::function<void()> onClose_;
 };
 
 // Graph node representing one of the 8 channel strips (Strips 0..5 Instrument, 6 Mic In 1, 7 Hi-Z In 2)
@@ -530,6 +539,7 @@ bool AudioEngine::initialise(const juce::File& projectRootDir) {
     }
 
     buildAudioGraph(currentSampleRate_, currentBlockSize_);
+    restoreSavedPluginsOnBoot();
     looperEngine_.prepare(currentSampleRate_, currentBlockSize_);
     for (int p = 0; p < kNumLooperPads; ++p) {
         looperEngine_.setPadLengthBarsRt(p, rigConfig_.padLengthBars[static_cast<size_t>(p)]);
@@ -551,6 +561,15 @@ bool AudioEngine::initialise(const juce::File& projectRootDir) {
 }
 
 void AudioEngine::shutdown() {
+    // Auto-save latest rig state (selected strip, faders, key splits, and every loaded plugin's
+    // current getStateInformation() preset) BEFORE stopping/destroying plugin instances.
+    if (graph_ != nullptr && defaultRigFile_.getFullPathName().isNotEmpty()) {
+        const bool saved = saveCurrentRigToDisk();
+        juce::Logger::writeToLog(saved
+            ? "Auto-saved latest rig & plugin states to " + defaultRigFile_.getFullPathName()
+            : "Warning: Failed to auto-save rig on shutdown");
+    }
+
     graphReady_.store(false, std::memory_order_release);
 
     if (keyLabBridge_) {
@@ -621,6 +640,29 @@ void AudioEngine::scanInstalledPlugins() {
         + juce::String(discoveredPlugins_.size() - discoveredPluginNames_.size()) + " VST3) ===");
 }
 
+void AudioEngine::restoreSavedPluginsOnBoot() {
+    for (int i = 0; i < kNumInstrumentStrips; ++i) {
+        const auto& cfg = rigConfig_.strips[static_cast<size_t>(i)];
+        if (!cfg.instrumentPlugin.empty() && !cfg.instrumentStateBase64.empty()) {
+            juce::Logger::writeToLog("Auto-restoring Strip " + juce::String(i + 1)
+                + " plugin '" + juce::String(cfg.instrumentPlugin) + "' with saved preset state...");
+            loadPluginIntoStrip(i, cfg.instrumentPlugin, -1);
+        }
+    }
+
+    for (int i = kNumInstrumentStrips; i < kNumStrips; ++i) {
+        const auto& cfg = rigConfig_.strips[static_cast<size_t>(i)];
+        for (int s = 0; s < kNumInsertSlots; ++s) {
+            const auto sU = static_cast<size_t>(s);
+            if (!cfg.insertPlugins[sU].empty() && !cfg.insertStatesBase64[sU].empty()) {
+                juce::Logger::writeToLog("Auto-restoring Strip " + juce::String(i + 1)
+                    + " insert " + juce::String(s + 1) + " '" + juce::String(cfg.insertPlugins[sU]) + "' with saved preset state...");
+                loadPluginIntoStrip(i, cfg.insertPlugins[sU], s);
+            }
+        }
+    }
+}
+
 void AudioEngine::buildAudioGraph(double sampleRate, int blockSize) {
     graphReady_.store(false, std::memory_order_release);
 
@@ -663,7 +705,8 @@ void AudioEngine::syncConfigToAtomics() {
     telemetry_.loopEnabled.store(rigConfig_.loopEnabled, std::memory_order_relaxed);
     telemetry_.masterGain.store(rigConfig_.masterGain, std::memory_order_relaxed);
 
-    int firstArmed = 0;
+    int firstArmed = std::clamp(rigConfig_.activeStripIndex, 0, kNumStrips - 1);
+    bool anyArmedFound = false;
     for (int i = 0; i < kNumStrips; ++i) {
         const auto idx = static_cast<size_t>(i);
         const auto& cfg = rigConfig_.strips[idx];
@@ -678,8 +721,11 @@ void AudioEngine::syncConfigToAtomics() {
         st.maxNote.store(cfg.keyZone.maxNote, std::memory_order_relaxed);
         st.octaveTranspose.store(cfg.keyZone.octaveTranspose, std::memory_order_relaxed);
         st.velocityCurve.store(static_cast<uint8_t>(cfg.keyZone.velocityCurve), std::memory_order_relaxed);
-        if (i < kNumInstrumentStrips && cfg.armed) {
-            firstArmed = i;
+        if (!anyArmedFound && i < kNumInstrumentStrips && cfg.armed) {
+            anyArmedFound = true;
+            if (rigConfig_.activeStripIndex < 0 || rigConfig_.activeStripIndex >= kNumStrips) {
+                firstArmed = i;
+            }
         }
     }
     telemetry_.activeStripIndex.store(firstArmed, std::memory_order_relaxed);
@@ -1117,6 +1163,8 @@ bool AudioEngine::loadPluginIntoStrip(int stripIndex,
             juce::MemoryBlock stateBlock;
             if (config::decodeStateBase64(stateB64, stateBlock) && stateBlock.getSize() > 0) {
                 instance->setStateInformation(stateBlock.getData(), static_cast<int>(stateBlock.getSize()));
+                juce::Logger::writeToLog("  Restored " + juce::String(stateBlock.getSize())
+                    + " bytes of saved preset state for '" + juce::String(pluginName) + "'");
             }
         }
     } else {
@@ -1150,6 +1198,19 @@ bool AudioEngine::loadPluginIntoStrip(int stripIndex,
     juce::Logger::writeToLog("Loaded plugin '" + juce::String(pluginName) + "' (" + descs[0]->pluginFormatName
         + ") into Strip " + juce::String(stripIndex + 1));
     return true;
+}
+
+bool AudioEngine::isPluginCurrentlyLoaded(int stripIndex, const std::string& pluginName, int insertSlot) const {
+    if (stripIndex < 0 || stripIndex >= kNumStrips || pluginName.empty()) {
+        return false;
+    }
+    const auto idxU = static_cast<size_t>(stripIndex);
+    if (stripIndex < kNumInstrumentStrips) {
+        return instrumentPlugins_[idxU] != nullptr && rigConfig_.strips[idxU].instrumentPlugin == pluginName;
+    }
+    const auto audioIdx = static_cast<size_t>(stripIndex - kNumInstrumentStrips);
+    const auto slotU = static_cast<size_t>(std::clamp(insertSlot < 0 ? 0 : insertSlot, 0, kNumInsertSlots - 1));
+    return inputInsertPlugins_[audioIdx][slotU] != nullptr && rigConfig_.strips[idxU].insertPlugins[slotU] == pluginName;
 }
 
 bool AudioEngine::unloadPluginFromStrip(int stripIndex, int insertSlot) {
@@ -1218,10 +1279,18 @@ bool AudioEngine::openPluginEditorForStrip(int stripIndex, int insertSlot) {
         return false;
     }
 
+    const juce::String winTitle = "Sector Workstation - " + juce::String(rigConfig_.strips[idxU].name) + " (" + targetPlugin->getName() + ")";
+    if (pluginEditorWindows_[idxU] != nullptr && pluginEditorWindows_[idxU]->getName() == winTitle) {
+        pluginEditorWindows_[idxU]->setVisible(true);
+        pluginEditorWindows_[idxU]->toFront(true);
+        return true;
+    }
+
     if (auto* editor = targetPlugin->createEditorIfNeeded()) {
         pluginEditorWindows_[idxU] = std::make_unique<PluginEditorWindow>(
-            "Sector Workstation - " + juce::String(rigConfig_.strips[idxU].name) + " (" + targetPlugin->getName() + ")",
-            editor);
+            winTitle,
+            editor,
+            [this]() { saveCurrentRigToDisk(); });
         return true;
     }
     return false;
@@ -1233,6 +1302,7 @@ bool AudioEngine::saveCurrentRigToDisk() {
     rigConfig_.multiLayerMode = telemetry_.multiLayerMode.load(std::memory_order_relaxed);
     rigConfig_.loopEnabled = telemetry_.loopEnabled.load(std::memory_order_relaxed);
     rigConfig_.masterGain = telemetry_.masterGain.load(std::memory_order_relaxed);
+    rigConfig_.activeStripIndex = telemetry_.activeStripIndex.load(std::memory_order_relaxed);
 
     for (int i = 0; i < kNumStrips; ++i) {
         const auto idxU = static_cast<size_t>(i);

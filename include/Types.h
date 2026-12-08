@@ -105,6 +105,7 @@ struct RigStateConfig {
     bool loopEnabled = true;
     float masterGain = 0.85f;
     int defaultLoopBars = 4;
+    int activeStripIndex = 0;
     std::array<StripConfig, kNumStrips> strips{};
     std::array<int, kNumLooperPads> padLengthBars{
         4, 4, 4, 4, 4, 4, 4, 4,

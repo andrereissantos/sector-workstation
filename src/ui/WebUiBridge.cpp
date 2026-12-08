@@ -89,6 +89,8 @@ MainComponent::MainComponent(audio::AudioEngine& engine)
                 bool ok = false;
                 if (pluginName.empty()) {
                     ok = engine_.unloadPluginFromStrip(strip, slot);
+                } else if (openEditor && engine_.isPluginCurrentlyLoaded(strip, pluginName, slot)) {
+                    ok = engine_.openPluginEditorForStrip(strip, slot);
                 } else {
                     ok = engine_.loadPluginIntoStrip(strip, pluginName, slot, format);
                     if (ok && openEditor) {

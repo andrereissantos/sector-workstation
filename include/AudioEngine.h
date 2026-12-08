@@ -48,6 +48,7 @@ public:
     void applyQuickScene(const std::string& sceneId);
     bool openPluginEditorForStrip(int stripIndex, int insertSlot = -1);
     bool loadPluginIntoStrip(int stripIndex, const std::string& pluginName, int insertSlot = -1, const std::string& preferredFormat = "");
+    bool isPluginCurrentlyLoaded(int stripIndex, const std::string& pluginName, int insertSlot = -1) const;
     bool unloadPluginFromStrip(int stripIndex, int insertSlot = -1);
     void setStripDisplayName(int stripIndex, const std::string& newName);
     bool saveCurrentRigToDisk();
@@ -78,6 +79,7 @@ private:
     void audioDeviceStopped() override;
 
     void scanInstalledPlugins();
+    void restoreSavedPluginsOnBoot();
     void buildAudioGraph(double sampleRate, int blockSize);
     void syncConfigToAtomics();
     void drainControlCommandsRt() noexcept;

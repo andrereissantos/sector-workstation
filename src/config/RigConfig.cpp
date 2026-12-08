@@ -348,6 +348,7 @@ juce::String serializeRigToJson(const RigStateConfig& config) {
     root->setProperty("loopEnabled", config.loopEnabled);
     root->setProperty("masterGain", static_cast<double>(config.masterGain));
     root->setProperty("defaultLoopBars", config.defaultLoopBars);
+    root->setProperty("activeStripIndex", config.activeStripIndex);
 
     juce::Array<juce::var> stripsArray;
     stripsArray.ensureStorageAllocated(kNumStrips);
@@ -385,6 +386,7 @@ bool deserializeRigFromJson(const juce::String& jsonText, RigStateConfig& outCon
     rig.loopEnabled = getBoolOr(props, "loopEnabled", rig.loopEnabled);
     rig.masterGain = std::clamp(getFloatOr(props, "masterGain", rig.masterGain), 0.0f, 1.0f);
     rig.defaultLoopBars = std::max(1, getIntOr(props, "defaultLoopBars", rig.defaultLoopBars));
+    rig.activeStripIndex = std::clamp(getIntOr(props, "activeStripIndex", rig.activeStripIndex), 0, kNumStrips - 1);
 
     if (const auto* stripsVar = props.getVarPointer("strips"); stripsVar != nullptr && stripsVar->isArray()) {
         if (const auto* stripsArr = stripsVar->getArray(); stripsArr != nullptr) {
