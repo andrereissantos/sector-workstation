@@ -1,0 +1,270 @@
+{
+  "rigName": "Grand Piano",
+  "bpm": 120.0,
+  "beatsPerBar": 4,
+  "metronomeEnabled": false,
+  "multiLayerMode": false,
+  "loopEnabled": true,
+  "masterGain": 0.85,
+  "defaultLoopBars": 4,
+  "strips": [
+    {
+      "index": 0,
+      "name": "Grand Piano",
+      "icon": "piano",
+      "colorHex": "#F59E0B",
+      "type": "Instrument",
+      "instrumentPlugin": "Piano V3",
+      "instrumentStateBase64": "",
+      "insertPlugins": [
+        "",
+        ""
+      ],
+      "insertStatesBase64": [
+        "",
+        ""
+      ],
+      "gain": 0.85,
+      "pan": 0.0,
+      "muted": false,
+      "soloed": false,
+      "armed": true,
+      "inputMonitoring": false,
+      "keyZone": {
+        "minNote": 21,
+        "maxNote": 108,
+        "octaveTranspose": 0,
+        "velocityCurve": "Linear",
+        "fixedVelocity": 100
+      }
+    },
+    {
+      "index": 1,
+      "name": "Electric Piano",
+      "icon": "keys",
+      "colorHex": "#06B6D4",
+      "type": "Instrument",
+      "instrumentPlugin": "Stage-73 V2",
+      "instrumentStateBase64": "",
+      "insertPlugins": [
+        "",
+        ""
+      ],
+      "insertStatesBase64": [
+        "",
+        ""
+      ],
+      "gain": 0.8,
+      "pan": 0.0,
+      "muted": false,
+      "soloed": false,
+      "armed": false,
+      "inputMonitoring": false,
+      "keyZone": {
+        "minNote": 21,
+        "maxNote": 108,
+        "octaveTranspose": 0,
+        "velocityCurve": "Linear",
+        "fixedVelocity": 100
+      }
+    },
+    {
+      "index": 2,
+      "name": "Lush Strings",
+      "icon": "strings",
+      "colorHex": "#A855F7",
+      "type": "Instrument",
+      "instrumentPlugin": "Augmented STRINGS",
+      "instrumentStateBase64": "",
+      "insertPlugins": [
+        "",
+        ""
+      ],
+      "insertStatesBase64": [
+        "",
+        ""
+      ],
+      "gain": 0.78,
+      "pan": 0.0,
+      "muted": false,
+      "soloed": false,
+      "armed": false,
+      "inputMonitoring": false,
+      "keyZone": {
+        "minNote": 48,
+        "maxNote": 108,
+        "octaveTranspose": 0,
+        "velocityCurve": "Linear",
+        "fixedVelocity": 100
+      }
+    },
+    {
+      "index": 3,
+      "name": "B-3 Organ",
+      "icon": "organ",
+      "colorHex": "#F97316",
+      "type": "Instrument",
+      "instrumentPlugin": "B-3 V2",
+      "instrumentStateBase64": "",
+      "insertPlugins": [
+        "",
+        ""
+      ],
+      "insertStatesBase64": [
+        "",
+        ""
+      ],
+      "gain": 0.78,
+      "pan": 0.0,
+      "muted": false,
+      "soloed": false,
+      "armed": false,
+      "inputMonitoring": false,
+      "keyZone": {
+        "minNote": 60,
+        "maxNote": 108,
+        "octaveTranspose": 0,
+        "velocityCurve": "Linear",
+        "fixedVelocity": 100
+      }
+    },
+    {
+      "index": 4,
+      "name": "Funk Bass",
+      "icon": "synth",
+      "colorHex": "#10B981",
+      "type": "Instrument",
+      "instrumentPlugin": "Mini V4",
+      "instrumentStateBase64": "",
+      "insertPlugins": [
+        "",
+        ""
+      ],
+      "insertStatesBase64": [
+        "",
+        ""
+      ],
+      "gain": 0.82,
+      "pan": 0.0,
+      "muted": false,
+      "soloed": false,
+      "armed": false,
+      "inputMonitoring": false,
+      "keyZone": {
+        "minNote": 21,
+        "maxNote": 59,
+        "octaveTranspose": 0,
+        "velocityCurve": "Linear",
+        "fixedVelocity": 100
+      }
+    },
+    {
+      "index": 5,
+      "name": "Pigments Synth",
+      "icon": "spark",
+      "colorHex": "#EC4899",
+      "type": "Instrument",
+      "instrumentPlugin": "Pigments",
+      "instrumentStateBase64": "",
+      "insertPlugins": [
+        "",
+        ""
+      ],
+      "insertStatesBase64": [
+        "",
+        ""
+      ],
+      "gain": 0.78,
+      "pan": 0.0,
+      "muted": false,
+      "soloed": false,
+      "armed": false,
+      "inputMonitoring": false,
+      "keyZone": {
+        "minNote": 21,
+        "maxNote": 108,
+        "octaveTranspose": 0,
+        "velocityCurve": "Linear",
+        "fixedVelocity": 100
+      }
+    },
+    {
+      "index": 6,
+      "name": "Vocal Mic",
+      "icon": "mic",
+      "colorHex": "#3B82F6",
+      "type": "MicInput",
+      "instrumentPlugin": "",
+      "instrumentStateBase64": "",
+      "insertPlugins": [
+        "Pre 1973",
+        "Rev PLATE-140"
+      ],
+      "insertStatesBase64": [
+        "",
+        ""
+      ],
+      "gain": 0.82,
+      "pan": 0.0,
+      "muted": false,
+      "soloed": false,
+      "armed": false,
+      "inputMonitoring": false,
+      "keyZone": {
+        "minNote": 21,
+        "maxNote": 108,
+        "octaveTranspose": 0,
+        "velocityCurve": "Linear",
+        "fixedVelocity": 100
+      }
+    },
+    {
+      "index": 7,
+      "name": "Guitar / Bass",
+      "icon": "guitar",
+      "colorHex": "#EF4444",
+      "type": "HiZInput",
+      "instrumentPlugin": "",
+      "instrumentStateBase64": "",
+      "insertPlugins": [
+        "AmpliTube 5",
+        "Comp FET-76"
+      ],
+      "insertStatesBase64": [
+        "",
+        ""
+      ],
+      "gain": 0.82,
+      "pan": 0.0,
+      "muted": false,
+      "soloed": false,
+      "armed": false,
+      "inputMonitoring": false,
+      "keyZone": {
+        "minNote": 21,
+        "maxNote": 108,
+        "octaveTranspose": 0,
+        "velocityCurve": "Linear",
+        "fixedVelocity": 100
+      }
+    }
+  ],
+  "padLengthBars": [
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4
+  ]
+}

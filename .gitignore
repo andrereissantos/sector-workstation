@@ -1,0 +1,18 @@
+# Build directories
+build/
+cmake-build-*/
+out/
+
+# macOS / Xcode
+.DS_Store
+*.xcodeproj
+*.xcworkspace
+xcuserdata/
+
+# Compiled binaries and caches
+*.o
+*.a
+*.dylib
+*.app
+.cache/
+compile_commands.json
