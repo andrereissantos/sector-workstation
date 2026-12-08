@@ -86,6 +86,7 @@ private:
     int64_t lastStopPressMs_ = 0;
     uint32_t timerTickCount_ = 0;
     bool postBootResyncDone_ = false;
+    std::atomic<int> selectResyncCountdown_{0};
 
     // Dirty-flag caches (message thread only)
     std::string lastLcdLine1_;

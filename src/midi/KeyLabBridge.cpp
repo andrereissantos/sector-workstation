@@ -116,6 +116,7 @@ void KeyLabBridge::start() {
     lastStopPressMs_ = 0;
     lastHuiZone_ = -1;
     postBootResyncDone_ = false;
+    selectResyncCountdown_.store(0, std::memory_order_relaxed);
 
     sendLcdIfDirty("SECTOR", "WORKSTATION");
     startTimeMs_ = juce::Time::currentTimeMillis();
@@ -373,7 +374,21 @@ void KeyLabBridge::handleDawPortMessage(const juce::MidiMessage& msg) {
         return;
     }
 
-    // 3. MCU / Arturia DAW Note-On button events
+    // 3. MCU / Arturia DAW Note-On and Note-Off button events
+    // On KeyLab 88 MkII, releasing a Select button causes internal MCU firmware to overwrite
+    // Select LEDs locally; schedule a paced RGB re-assert ~66 ms after any Select key-down/key-up.
+    if (msg.isNoteOnOrOff()) {
+        const int n = msg.getNoteNumber();
+        const bool isSelectBtn =
+            (n >= kDawSelectBaseA && n <= kDawSelectMaxA) ||
+            (n >= kDawSelectBaseB && n <= kDawSelectMaxB) ||
+            n == kDawSelectMasterA || n == kDawSelectMasterB ||
+            n == kDawSelectMasterC || n == kDawSelectMasterD;
+        if (isSelectBtn) {
+            selectResyncCountdown_.store(2, std::memory_order_release);
+        }
+    }
+
     if (!msg.isNoteOn(false) || msg.getVelocity() == 0) {
         return;
     }
@@ -619,6 +634,19 @@ void KeyLabBridge::timerCallback() {
         sendLcdIfDirty(line1, line2);
     }
 
+    // Re-assert all 9 Select RGB LEDs right after physical KeyLab Select button press/release
+    // so internal KeyLab MCU firmware never turns off simultaneously armed strips in MULTI mode.
+    int resyncTicks = selectResyncCountdown_.load(std::memory_order_acquire);
+    if (resyncTicks > 0) {
+        if (selectResyncCountdown_.compare_exchange_strong(resyncTicks, resyncTicks - 1, std::memory_order_acq_rel)) {
+            if (resyncTicks == 1) {
+                for (size_t i = 0; i <= kLedSlotSelectMaster; ++i) {
+                    ledCacheValid_[i] = false;
+                }
+            }
+        }
+    }
+
     // Paced LED updates (max kMaxLedSysExPerTick per 30 Hz tick) so KeyLab's USB-MIDI
     // SysEx buffer never overflows during full console initialization.
     int sentThisTick = 0;
@@ -631,37 +659,25 @@ void KeyLabBridge::timerCallback() {
         }
     };
 
-    // Select 1..8 LEDs (0x22..0x29)
+    // Select 1..8 LEDs (0x22..0x29): 1:1 mirror of on-screen armed/monitoring state + exact tile RGB color.
+    // ON = full vivid strip color; OFF = cleanly off (0, 0, 0).
     for (size_t i = 0; i < static_cast<size_t>(kNumStrips); ++i) {
         const bool activeOrArmed =
             telemetry_.strips[i].armed.load(std::memory_order_relaxed) ||
             telemetry_.strips[i].inputMonitoring.load(std::memory_order_relaxed);
-        RgbColor color = kStripKeyLabColors[i];
-        if (!activeOrArmed) {
-            // Keep inactive strip colors visibly lit at ~1/3 brightness (floor 0x04 on non-zero channels)
-            color.r = (color.r > 0) ? std::max<uint8_t>(0x04, static_cast<uint8_t>(color.r / 3)) : 0;
-            color.g = (color.g > 0) ? std::max<uint8_t>(0x04, static_cast<uint8_t>(color.g / 3)) : 0;
-            color.b = (color.b > 0) ? std::max<uint8_t>(0x04, static_cast<uint8_t>(color.b / 3)) : 0;
-        }
-        const bool wasValid = ledCacheValid_[kLedSlotSelectBase + i];
-        const bool changed = !wasValid || !(ledCache_[kLedSlotSelectBase + i] == color);
-        if (changed && sentThisTick < kMaxLedSysExPerTick && dawOutput_ != nullptr) {
-            // Also wake standard MCU Select LED state (0x18..0x1F) before applying RGB SysEx
-            dawOutput_->sendMessageNow(juce::MidiMessage::noteOn(
-                1,
-                static_cast<int>(kDawSelectBaseA + static_cast<int>(i)),
-                static_cast<uint8_t>(activeOrArmed ? 0x7F : 0x00)));
-        }
+        const RgbColor color = activeOrArmed
+            ? kStripKeyLabColors[i]
+            : RgbColor{0x00, 0x00, 0x00};
         trySendLed(kLedSlotSelectBase + i,
                    static_cast<uint8_t>(kLedSelectBase + i),
                    color);
     }
 
-    // Select 9 / Master LED (0x2A)
+    // Select 9 / Master LED (0x2A): Bright cyan/white when MULTI mode is ON, cleanly OFF when Single mode.
     const bool multiLayer = telemetry_.multiLayerMode.load(std::memory_order_relaxed);
     const RgbColor masterColor = multiLayer
         ? RgbColor{0x0A, 0x1F, 0x1F}
-        : RgbColor{0x06, 0x06, 0x06};
+        : RgbColor{0x00, 0x00, 0x00};
     trySendLed(kLedSlotSelectMaster, kLedSelectMaster, masterColor);
 
     // Pad 1..16 LEDs (0x70..0x7F)
@@ -736,10 +752,11 @@ void KeyLabBridge::sendRawSysExToKeyLab(const uint8_t* data, size_t numBytes) {
         return;
     }
     const juce::MidiMessage msg(data, static_cast<int>(numBytes));
+    // Send strictly to DAW output when available (fallback to MIDI output) to avoid
+    // duplicate SysEx collisions inside KeyLab's MCU RX queue.
     if (dawOutput_ != nullptr) {
         dawOutput_->sendMessageNow(msg);
-    }
-    if (midiOutput_ != nullptr) {
+    } else if (midiOutput_ != nullptr) {
         midiOutput_->sendMessageNow(msg);
     }
 }
