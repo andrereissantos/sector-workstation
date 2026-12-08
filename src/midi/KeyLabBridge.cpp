@@ -16,19 +16,29 @@ constexpr std::array<int, kNumStrips> kFactoryFaderCcs = {73, 75, 79, 72, 80, 81
 
 constexpr int64_t kBootSplashDurationMs = 1500;
 constexpr int64_t kDoubleStopPanicWindowMs = 450;
+constexpr uint32_t kReconnectCheckIntervalTicks = 45; // ~1.5 s at 30 Hz
 
-// DAW port transport & select note numbers (Mackie Control / Arturia DAW mapping)
-constexpr int kDawSelectBaseA = 0x18; // 24..31
+// DAW port note numbers (Mackie Control / Arturia KeyLab MkII DAW mapping)
+constexpr int kDawRecBase = 0x00;    // 0..7
+constexpr int kDawRecMax = 0x07;
+constexpr int kDawSoloBase = 0x08;   // 8..15
+constexpr int kDawSoloMax = 0x0F;
+constexpr int kDawMuteBase = 0x10;   // 16..23
+constexpr int kDawMuteMax = 0x17;
+constexpr int kDawSelectBaseA = 0x18; // 24..31 (MCU Select 1..8)
 constexpr int kDawSelectMaxA = 0x1F;
 constexpr int kDawSelectMasterA = 0x20;
-constexpr int kDawSelectBaseB = 0x22; // 34..41
+constexpr int kDawSelectBaseB = 0x22; // 34..41 (Arturia direct LED/button IDs)
 constexpr int kDawSelectMaxB = 0x29;
 constexpr int kDawSelectMasterB = 0x2A;
+constexpr int kDawSelectMasterC = 0x32; // 50 (KeyLab MkII Master/Select 9 in MCU modes)
+constexpr int kDawSelectMasterD = 0x33; // 51
 
-constexpr int kDawTransportLoop = 0x56;   // 86
-constexpr int kDawTransportStop = 0x5D;   // 93
-constexpr int kDawTransportPlay = 0x5E;   // 94
-constexpr int kDawTransportRecord = 0x5F; // 95
+constexpr int kDawTransportLoop = 0x56;      // 86
+constexpr int kDawTransportMetronome = 0x59; // 89
+constexpr int kDawTransportStop = 0x5D;      // 93
+constexpr int kDawTransportPlay = 0x5E;      // 94
+constexpr int kDawTransportRecord = 0x5F;    // 95
 
 // Tracked LED cache slots (0..28)
 constexpr size_t kLedSlotSelectBase = 0;     // 0..7
@@ -69,11 +79,13 @@ void KeyLabBridge::start() {
             if (midiInput_) {
                 midiInput_->start();
                 midiPortName_ = device.name.toStdString();
+                midiInputId_ = device.identifier;
             }
         } else if (!dawInput_ && device.name.containsIgnoreCase("KeyLab mkII 88 DAW")) {
             dawInput_ = juce::MidiInput::openDevice(device.identifier, this);
             if (dawInput_) {
                 dawInput_->start();
+                dawInputId_ = device.identifier;
                 if (dawPortName_.empty()) {
                     dawPortName_ = device.name.toStdString();
                 }
@@ -101,6 +113,7 @@ void KeyLabBridge::start() {
     ledCacheValid_.fill(false);
     timerTickCount_ = 0;
     lastStopPressMs_ = 0;
+    lastHuiZone_ = -1;
 
     sendLcdIfDirty("SECTOR", "WORKSTATION");
     startTimeMs_ = juce::Time::currentTimeMillis();
@@ -124,8 +137,41 @@ void KeyLabBridge::stop() {
 
     midiPortName_.clear();
     dawPortName_.clear();
+    midiInputId_.clear();
+    dawInputId_.clear();
     lcdInitialized_ = false;
     ledCacheValid_.fill(false);
+    lastHuiZone_ = -1;
+}
+
+void KeyLabBridge::checkAndReconnectPorts() {
+    const auto inputDevices = juce::MidiInput::getAvailableDevices();
+    bool midiFound = false;
+    bool dawFound = false;
+    bool needsReopen = false;
+
+    for (const auto& d : inputDevices) {
+        if (d.name.containsIgnoreCase("KeyLab mkII 88 MIDI")) {
+            midiFound = true;
+            if (!midiInput_ || d.identifier != midiInputId_) {
+                needsReopen = true;
+            }
+        } else if (d.name.containsIgnoreCase("KeyLab mkII 88 DAW")) {
+            dawFound = true;
+            if (!dawInput_ || d.identifier != dawInputId_) {
+                needsReopen = true;
+            }
+        }
+    }
+
+    if ((midiInput_ && !midiFound) || (dawInput_ && !dawFound)) {
+        needsReopen = true;
+    }
+
+    if (needsReopen) {
+        juce::Logger::writeToLog("KeyLabBridge: MIDI endpoint change detected (hardware reset/reconnect); reopening ports...");
+        start();
+    }
 }
 
 void KeyLabBridge::triggerPanic() {
@@ -204,6 +250,7 @@ void KeyLabBridge::handleMidiPortMessage(const juce::MidiMessage& msg) {
 }
 
 void KeyLabBridge::handleDawPortMessage(const juce::MidiMessage& msg) {
+    // 1. MCU 14-bit Pitch Wheel Faders (Ch 1..8 -> Strips 1..8, Ch 9 -> Master)
     if (msg.isPitchWheel()) {
         const int channel = msg.getChannel();
         const float normalized = normalizedFromPitchBend(msg.getPitchWheelValue());
@@ -222,11 +269,112 @@ void KeyLabBridge::handleDawPortMessage(const juce::MidiMessage& msg) {
         return;
     }
 
+    // Queue non-fader DAW messages for lock-free diagnostic logging on message thread
+    if (msg.getRawData() != nullptr && msg.getRawDataSize() >= 2 && msg.getRawDataSize() <= 3) {
+        const uint8_t* raw = msg.getRawData();
+        RtMidiEvent dbg{};
+        dbg.status = raw[0];
+        dbg.data1 = raw[1];
+        dbg.data2 = (msg.getRawDataSize() >= 3) ? raw[2] : 0;
+        dbg.sourcePort = 1;
+        dawDebugLogFifo_.push(dbg);
+    }
+
+    // 2. HUI protocol & DAW-port CC controls (if KeyLab DAW preset is in HUI or CC mode)
+    if (msg.isController()) {
+        const int cc = msg.getControllerNumber();
+        const int val = msg.getControllerValue();
+
+        // HUI zone select (CC 15 / 0x0F) + switch action (CC 47 / 0x2F)
+        if (cc == 0x0F) {
+            lastHuiZone_ = val;
+            return;
+        }
+        if (cc == 0x2F) {
+            const bool pressed = (val & 0x40) != 0;
+            const int port = val & 0x07;
+            if (pressed && lastHuiZone_ >= 0 && lastHuiZone_ < kNumStrips) {
+                if (port == 1) {
+                    handleSelectButtonPress(lastHuiZone_);
+                } else if (port == 2) {
+                    handleMuteButtonPress(lastHuiZone_);
+                } else if (port == 3) {
+                    handleSoloButtonPress(lastHuiZone_);
+                } else if (port == 7) {
+                    handleRecButtonPress(lastHuiZone_);
+                }
+            } else if (pressed && lastHuiZone_ == 0x0E) {
+                // HUI transport zone
+                if (port == 3) {
+                    handleStopButtonPress();
+                } else if (port == 4) {
+                    ControlCommand cmd;
+                    cmd.type = ControlCommandType::SetTransportPlay;
+                    cmd.boolValue = !telemetry_.isPlaying.load(std::memory_order_relaxed);
+                    controlToAudioFifo_.push(cmd);
+                } else if (port == 5) {
+                    ControlCommand cmd;
+                    cmd.type = ControlCommandType::SetTransportRecord;
+                    cmd.boolValue = !telemetry_.isRecording.load(std::memory_order_relaxed);
+                    controlToAudioFifo_.push(cmd);
+                } else if (port == 0) {
+                    ControlCommand cmd;
+                    cmd.type = ControlCommandType::SetLoopEnabled;
+                    cmd.boolValue = !telemetry_.loopEnabled.load(std::memory_order_relaxed);
+                    controlToAudioFifo_.push(cmd);
+                }
+            }
+            return;
+        }
+
+        // Factory CC fallback if faders or select buttons send CCs on DAW port
+        const float normalized = normalizedFromCc7Bit(val);
+        for (int i = 0; i < kNumStrips; ++i) {
+            if (cc == kFactoryFaderCcs[static_cast<size_t>(i)]) {
+                ControlCommand cmd;
+                cmd.type = ControlCommandType::SetStripGain;
+                cmd.targetIndex = i;
+                cmd.floatValue = normalized;
+                controlToAudioFifo_.push(cmd);
+                return;
+            }
+        }
+        if (cc == kMasterFaderCc) {
+            ControlCommand cmd;
+            cmd.type = ControlCommandType::SetMasterGain;
+            cmd.floatValue = normalized;
+            controlToAudioFifo_.push(cmd);
+            return;
+        }
+        // KeyLab MkII Select buttons in Arturia CC DAW modes (CC 22..29 / CC 104..111)
+        if (val >= 64) {
+            if (cc >= 22 && cc <= 29) {
+                handleSelectButtonPress(cc - 22);
+                return;
+            }
+            if (cc >= 104 && cc <= 111) {
+                handleSelectButtonPress(cc - 104);
+                return;
+            }
+            if (cc == 30 || cc == 112) {
+                ControlCommand cmd;
+                cmd.type = ControlCommandType::SetMultiLayerMode;
+                cmd.boolValue = !telemetry_.multiLayerMode.load(std::memory_order_relaxed);
+                controlToAudioFifo_.push(cmd);
+                return;
+            }
+        }
+        return;
+    }
+
+    // 3. MCU / Arturia DAW Note-On button events
     if (!msg.isNoteOn(false) || msg.getVelocity() == 0) {
         return;
     }
 
     const int note = msg.getNoteNumber();
+
+    // Select 1..8 (MCU 0x18..0x1F or Arturia direct 0x22..0x29)
     if (note >= kDawSelectBaseA && note <= kDawSelectMaxA) {
         handleSelectButtonPress(note - kDawSelectBaseA);
         return;
@@ -235,7 +383,28 @@ void KeyLabBridge::handleDawPortMessage(const juce::MidiMessage& msg) {
         handleSelectButtonPress(note - kDawSelectBaseB);
         return;
     }
-    if (note == kDawSelectMasterA || note == kDawSelectMasterB) {
+
+    // Mute 1..8 (MCU 0x10..0x17)
+    if (note >= kDawMuteBase && note <= kDawMuteMax) {
+        handleMuteButtonPress(note - kDawMuteBase);
+        return;
+    }
+
+    // Solo 1..8 (MCU 0x08..0x0F)
+    if (note >= kDawSoloBase && note <= kDawSoloMax) {
+        handleSoloButtonPress(note - kDawSoloBase);
+        return;
+    }
+
+    // Rec 1..8 (MCU 0x00..0x07)
+    if (note >= kDawRecBase && note <= kDawRecMax) {
+        handleRecButtonPress(note - kDawRecBase);
+        return;
+    }
+
+    // Select 9 / Master (toggles Exclusive vs Multi-Layer mode)
+    if (note == kDawSelectMasterA || note == kDawSelectMasterB ||
+        note == kDawSelectMasterC || note == kDawSelectMasterD) {
         ControlCommand cmd;
         cmd.type = ControlCommandType::SetMultiLayerMode;
         cmd.boolValue = !telemetry_.multiLayerMode.load(std::memory_order_relaxed);
@@ -243,20 +412,28 @@ void KeyLabBridge::handleDawPortMessage(const juce::MidiMessage& msg) {
         return;
     }
 
+    // Transport buttons
     if (note == kDawTransportStop) {
         handleStopButtonPress();
     } else if (note == kDawTransportPlay) {
         ControlCommand cmd;
         cmd.type = ControlCommandType::SetTransportPlay;
+        cmd.boolValue = !telemetry_.isPlaying.load(std::memory_order_relaxed);
         controlToAudioFifo_.push(cmd);
     } else if (note == kDawTransportRecord) {
         ControlCommand cmd;
         cmd.type = ControlCommandType::SetTransportRecord;
+        cmd.boolValue = !telemetry_.isRecording.load(std::memory_order_relaxed);
         controlToAudioFifo_.push(cmd);
     } else if (note == kDawTransportLoop) {
         ControlCommand cmd;
         cmd.type = ControlCommandType::SetLoopEnabled;
         cmd.boolValue = !telemetry_.loopEnabled.load(std::memory_order_relaxed);
+        controlToAudioFifo_.push(cmd);
+    } else if (note == kDawTransportMetronome) {
+        ControlCommand cmd;
+        cmd.type = ControlCommandType::SetMetronomeEnabled;
+        cmd.boolValue = !telemetry_.metronomeEnabled.load(std::memory_order_relaxed);
         controlToAudioFifo_.push(cmd);
     }
 }
@@ -266,14 +443,34 @@ void KeyLabBridge::handleSelectButtonPress(int selectIndex) {
         return;
     }
 
-    const bool multiLayer = telemetry_.multiLayerMode.load(std::memory_order_relaxed);
-    if (multiLayer) {
-        const bool wasArmed =
-            telemetry_.strips[static_cast<size_t>(selectIndex)].armed.load(std::memory_order_relaxed);
+    const auto idxU = static_cast<size_t>(selectIndex);
+
+    if (selectIndex < kNumInstrumentStrips) {
+        // Strips 1..6 (Virtual Instruments): exclusive arming or multi-layer toggle
+        const bool multiLayer = telemetry_.multiLayerMode.load(std::memory_order_relaxed);
+        const bool wasArmed = telemetry_.strips[idxU].armed.load(std::memory_order_relaxed);
+        const bool nextArmed = multiLayer ? !wasArmed : true;
+
         ControlCommand armCmd;
         armCmd.type = ControlCommandType::SetStripArmed;
         armCmd.targetIndex = selectIndex;
-        armCmd.boolValue = !wasArmed;
+        armCmd.boolValue = nextArmed;
+        controlToAudioFifo_.push(armCmd);
+    } else {
+        // Strips 7..8 (Mic & Guitar/Bass Hi-Z): toggle software input monitoring + record arming
+        const bool wasMonitoring = telemetry_.strips[idxU].inputMonitoring.load(std::memory_order_relaxed);
+        const bool nextState = !wasMonitoring;
+
+        ControlCommand monCmd;
+        monCmd.type = ControlCommandType::SetStripMonitoring;
+        monCmd.targetIndex = selectIndex;
+        monCmd.boolValue = nextState;
+        controlToAudioFifo_.push(monCmd);
+
+        ControlCommand armCmd;
+        armCmd.type = ControlCommandType::SetStripArmed;
+        armCmd.targetIndex = selectIndex;
+        armCmd.boolValue = nextState;
         controlToAudioFifo_.push(armCmd);
     }
 
@@ -281,6 +478,45 @@ void KeyLabBridge::handleSelectButtonPress(int selectIndex) {
     selectCmd.type = ControlCommandType::SelectActiveStrip;
     selectCmd.targetIndex = selectIndex;
     controlToAudioFifo_.push(selectCmd);
+}
+
+void KeyLabBridge::handleMuteButtonPress(int stripIndex) {
+    if (stripIndex < 0 || stripIndex >= kNumStrips) return;
+    const bool wasMuted = telemetry_.strips[static_cast<size_t>(stripIndex)].muted.load(std::memory_order_relaxed);
+    ControlCommand cmd;
+    cmd.type = ControlCommandType::SetStripMute;
+    cmd.targetIndex = stripIndex;
+    cmd.boolValue = !wasMuted;
+    controlToAudioFifo_.push(cmd);
+}
+
+void KeyLabBridge::handleSoloButtonPress(int stripIndex) {
+    if (stripIndex < 0 || stripIndex >= kNumStrips) return;
+    const bool wasSoloed = telemetry_.strips[static_cast<size_t>(stripIndex)].soloed.load(std::memory_order_relaxed);
+    ControlCommand cmd;
+    cmd.type = ControlCommandType::SetStripSolo;
+    cmd.targetIndex = stripIndex;
+    cmd.boolValue = !wasSoloed;
+    controlToAudioFifo_.push(cmd);
+}
+
+void KeyLabBridge::handleRecButtonPress(int stripIndex) {
+    if (stripIndex < 0 || stripIndex >= kNumStrips) return;
+    const auto idxU = static_cast<size_t>(stripIndex);
+    const bool wasArmed = telemetry_.strips[idxU].armed.load(std::memory_order_relaxed);
+    ControlCommand armCmd;
+    armCmd.type = ControlCommandType::SetStripArmed;
+    armCmd.targetIndex = stripIndex;
+    armCmd.boolValue = !wasArmed;
+    controlToAudioFifo_.push(armCmd);
+
+    if (stripIndex >= kNumInstrumentStrips) {
+        ControlCommand monCmd;
+        monCmd.type = ControlCommandType::SetStripMonitoring;
+        monCmd.targetIndex = stripIndex;
+        monCmd.boolValue = !wasArmed;
+        controlToAudioFifo_.push(monCmd);
+    }
 }
 
 void KeyLabBridge::handleStopButtonPress() {
@@ -300,6 +536,23 @@ void KeyLabBridge::handleStopButtonPress() {
 void KeyLabBridge::timerCallback() {
     const bool pulseHigh = ((timerTickCount_ / 8) % 2) == 0;
     ++timerTickCount_;
+
+    // Drain non-RT DAW port debug events (helps verify exact hardware mapping in logs)
+    RtMidiEvent dbg{};
+    while (dawDebugLogFifo_.pop(dbg)) {
+        if ((dbg.status & 0xF0) == 0x90 && dbg.data2 == 0) {
+            continue; // skip note-off release noise
+        }
+        juce::Logger::writeToLog("KeyLab DAW RX: 0x"
+            + juce::String::toHexString(dbg.status).paddedLeft('0', 2) + " 0x"
+            + juce::String::toHexString(dbg.data1).paddedLeft('0', 2) + " 0x"
+            + juce::String::toHexString(dbg.data2).paddedLeft('0', 2));
+    }
+
+    // Periodically verify CoreMIDI endpoints (auto-recovers if KeyLab was reset or replugged)
+    if ((timerTickCount_ % kReconnectCheckIntervalTicks) == 0) {
+        checkAndReconnectPorts();
+    }
 
     const int64_t elapsedMs = juce::Time::currentTimeMillis() - startTimeMs_;
     if (elapsedMs < kBootSplashDurationMs) {

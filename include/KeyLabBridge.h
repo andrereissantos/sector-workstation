@@ -54,7 +54,11 @@ private:
     void handleMidiPortMessage(const juce::MidiMessage& msg);
     void handleDawPortMessage(const juce::MidiMessage& msg);
     void handleSelectButtonPress(int selectIndex);
+    void handleMuteButtonPress(int stripIndex);
+    void handleSoloButtonPress(int stripIndex);
+    void handleRecButtonPress(int stripIndex);
     void handleStopButtonPress();
+    void checkAndReconnectPorts();
 
     void sendLcdIfDirty(const std::string& line1, const std::string& line2);
     void sendLedIfDirty(size_t cacheSlot, uint8_t ledId, RgbColor color);
@@ -63,6 +67,7 @@ private:
     EngineTelemetry& telemetry_;
     LockFreeFifo<RtMidiEvent, 1024>& midiToAudioFifo_;
     LockFreeFifo<ControlCommand, 256>& controlToAudioFifo_;
+    LockFreeFifo<RtMidiEvent, 64> dawDebugLogFifo_;
     StripNameProvider stripNameProvider_;
 
     std::unique_ptr<juce::MidiInput> midiInput_;
@@ -72,6 +77,9 @@ private:
 
     std::string midiPortName_;
     std::string dawPortName_;
+    juce::String midiInputId_;
+    juce::String dawInputId_;
+    int lastHuiZone_ = -1;
 
     // Boot splash & 30 Hz pulse phase
     int64_t startTimeMs_ = 0;
