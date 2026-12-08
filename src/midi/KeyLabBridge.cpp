@@ -218,9 +218,15 @@ void KeyLabBridge::handleMidiPortMessage(const juce::MidiMessage& msg) {
     if (msg.isNoteOn(false) && msg.getVelocity() > 0 && msg.getChannel() == kMidiPortChannelPads) {
         const int note = msg.getNoteNumber();
         if (note >= kPadBaseNote && note <= kPadMaxNote) {
+            // KeyLab 88 MkII pads send MPC-style bottom-to-top notes (36..39 = bottom row, 48..51 = top row),
+            // whereas faceplate labels (1..16), LED IDs (0x70..0x7F), and UI 4x4 grid are top-to-bottom.
+            const int rawIdx = note - kPadBaseNote;
+            const int rowFromTop = 3 - (rawIdx / 4);
+            const int col = rawIdx % 4;
+
             ControlCommand cmd;
             cmd.type = ControlCommandType::TriggerLooperPad;
-            cmd.targetIndex = note - kPadBaseNote;
+            cmd.targetIndex = rowFromTop * 4 + col;
             controlToAudioFifo_.push(cmd);
             return;
         }
