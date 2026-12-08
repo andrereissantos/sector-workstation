@@ -32,6 +32,8 @@ juce_add_gui_app(SectorWorkstation
     PRODUCT_NAME                "Sector Workstation"
     COMPANY_NAME                "Sector Audio"
     BUNDLE_ID                   "com.sectoraudio.sectorworkstation"
+    ICON_BIG                    "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon.png"
+    ICON_SMALL                  "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon.png"
     MICROPHONE_PERMISSION_ENABLED TRUE
     MICROPHONE_PERMISSION_TEXT  "Sector Workstation needs audio input access for Focusrite Scarlett microphone and instrument channels."
 )
