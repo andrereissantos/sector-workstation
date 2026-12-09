@@ -93,13 +93,58 @@ const int padIndex = (3 - (rawIdx / 4)) * 4 + (rawIdx % 4); // 0..15 top-left to
 
 ---
 
-## 3. Arturia KeyLab Mini / MiniLab (Profile Reference - Validate on Device)
+## 3. Arturia KeyLab Mini / MiniLab (`KeyLabMiniLabProfile` - Protocol Reference, Validate on Device)
 
-> To be hardware-verified once a physical KeyLab Mini / MiniLab MkII / MiniLab 3 is connected.
+> Profile ID: `"keylab_minilab"` (`hasLcdDisplay = false`). Hardware-specific LED SysEx offsets remain to be verified once a physical KeyLab Mini / MiniLab MkII / MiniLab 3 is connected.
 
-- **Expected Endpoint Substrings:** `MiniLab mkII`, `MiniLab3 MIDI`, `MiniLab3 MCU`, `KeyLab Essential`
-- **MiniLab MkII / MiniLab 3 Known Protocol References:**
-  - Arturia SysEx Header: `F0 00 20 6B 7F 42`
-  - 8 Pads (Bank A/B = 16 virtual pads): Ch 10 notes `36..43` (Bank A) and `44..51` (Bank B)
-  - 8-16 Rotary Encoders: Relative or CC (MiniLab MkII default CCs `74, 71, 76, 77, 93, 73, 75, 114, 18, 19, 16, 17, 91, 79, 72, 112`; MiniLab 3 DAW/MCU port uses MCU-style CCs + OLED SysEx)
-  - MiniLab 3 / Essential Pad RGB LEDs: `F0 00 20 6B 7F 42 02 00 16 <LED_ID> <R> <G> <B> F7` (validate exact `<LED_ID>` offsets on physical unit).
+### Port Matching Rules
+- **MIDI Input / Output (`matchesMidiPort`):** Case-insensitive match for `"MiniLab"`, `"KeyLab Mini"`, or `"KeyLab Essential"`, excluding ports containing `"DAW"`, `"MCU"`, or `"HUI"`.
+- **DAW / MCU Input / Output (`matchesDawPort`):** Case-insensitive match for `"MiniLab"`, `"KeyLab Mini"`, or `"KeyLab Essential"` AND containing `"DAW"`, `"MCU"`, or `"HUI"`.
+- **Expected Endpoint Substrings:** `MiniLab mkII`, `MiniLab3 MIDI`, `MiniLab3 MCU`, `Arturia MiniLab`, `KeyLab Mini`, `KeyLab Essential`.
+
+### Incoming Controls (`KeyLabMiniLabProfile`)
+| Control | Raw MIDI Bytes | Mapping |
+| --- | --- | --- |
+| **Pads Bank A (Ch 10)** | `0x99 <36..43> <vel>` | Direct 1:1 mapping to `TriggerLooperPad` `0..7` (MIDI looper pads). |
+| **Pads Bank B (Ch 10)** | `0x99 <44..51> <vel>` | Direct 1:1 mapping to `TriggerLooperPad` `8..15` (Audio looper pads). |
+| **Strip Encoders (Absolute)** | `CC 20..27` or MiniLab MkII defaults `{74, 71, 76, 77, 93, 73, 75, 114}` | `SetStripGain` for strips `0..7` (`0.0..1.0`). |
+| **Master Encoder** | `CC 28` or `CC 85` | `SetMasterGain` (`0.0..1.0`). |
+| **Relative Encoders (Sign-Bit)** | `CC 102..109` (`0x01..0x3F` CW, `0x41..0x7F` CCW) | Incremental `SetStripGain` for strips `0..7` (`delta / 64.0`). |
+| **Main Jog / Rig Select** | `CC 0x3C` (CC 60, sign-bit) | `HostActionType::RigSelectDelta` (`+delta` / `-delta`). |
+| **Rig Prev / Next / Confirm** | `CC 116` (`>= 64`), `CC 117` (`>= 64`), `CC 113`/`115` (`>= 64`) | `RigPrev`, `RigNext`, `RigConfirm`. |
+| **Program Change** | `0xC0..0xCF <program>` | Increasing program -> `RigNext`; decreasing program -> `RigPrev`. |
+| **DAW / MCU Port Controls** | Pitch Wheel `0xE0..0xE8`, Notes `0x00..0x1F`, `0x56..0x65` | MCU faders, Select/Mute/Solo/Rec, Transport, double-tap Stop Panic, arrows/jog. |
+| **Playable Keys, Pitch, Mod, Sustain** | `0x80`/`0x90`, `0xE0`, `CC 1`, `CC 64`, `0xA0`, `0xD0` | Passed through as `RtMidiEvent` (`sourcePort = 0`). |
+
+- **Pending Physical Hardware Validation:** MiniLab 3 / Essential pad RGB SysEx `<LED_ID>` offsets and MiniLab 3 OLED SysEx framing (`F0 00 20 6B 7F 42 ...`) are not emitted yet until verified on a physical unit.
+
+---
+
+## 4. Generic MIDI Profile & MIDI Learn Schema (`GenericMidiProfile` & `MidiLearnMap`)
+
+- **Profile ID:** `"generic"` (`hasLcdDisplay = false`).
+- **Port Matching:** Accepts any non-empty MIDI input port name that is not a dedicated DAW/MCU/HUI port.
+- **Dispatch Priority:** `GenericMidiProfile::decodeMidiMessage` checks `MidiLearnMap::dispatchRt` first (lock-free seqlock-protected POD snapshot of up to 128 bindings, zero heap allocations). Any unmapped standard channel message (`0x80`, `0x90`, `0xA0`, `0xB0`, `0xD0`, `0xE0`) passes through as an `RtMidiEvent`.
+
+### JSON Binding Schema (`config/settings.json` -> `midiLearnMappings[]`)
+Each mapping object uses the following schema:
+- `id` (string): Unique binding identifier (auto-generated if omitted, e.g. `"learn_cc_ch1_74"`).
+- `action` (string): Canonical snake_case target action name:
+  - Strip controls (`targetIndex` `0..7`): `"strip_gain"`, `"strip_pan"`, `"strip_arm"`, `"strip_mute"`, `"strip_solo"`, `"strip_select"`, `"strip_monitor"`
+  - Global / Master (`targetIndex` `0`): `"master_gain"`, `"multi_layer"`, `"panic"`
+  - Transport (`targetIndex` `0`): `"transport_play"`, `"transport_stop"`, `"transport_record"`, `"transport_loop"`, `"transport_metronome"`
+  - Looper Pads (`targetIndex` `0..15`): `"looper_pad_trigger"`, `"looper_pad_clear"`
+  - Rig / Bank Navigation (`targetIndex` `0`): `"rig_prev"`, `"rig_next"`, `"rig_confirm"`
+- `targetIndex` (int): Target strip (`0..7`), pad (`0..15`), or `0` for global actions.
+- `channel` (int): `0` for omni (any channel), or `1..16` for a specific MIDI channel.
+- `msgType` (string): `"cc"`, `"note"`, or `"pitchbend"`.
+- `data1` (int): CC number (`0..127`), Note number (`0..127`), or `0` for `"pitchbend"`.
+- `mode` (string):
+  - `"continuous"`: Maps 7-bit CC (`0..127`) or 14-bit PitchBend (`0..16383`) to normalized `[0.0, 1.0]` (`[-1.0, +1.0]` for `"strip_pan"`), or `>= 0.5` for boolean actions.
+  - `"momentary"`: Emits `true` on press (`NoteOn vel > 0` or `CC >= 64`) and `false` on release for stateful targets; fires on press only for one-shot targets.
+  - `"toggle"`: Ignores release messages; flips current telemetry state on press.
+- `label` (string): Human-readable descriptor (e.g. `"Ch 1 CC 74"`).
+
+### Per-Port SPSC Threading Architecture (`MidiControllerManager`)
+- Each open MIDI input port owns an isolated set of SPSC `LockFreeFifo` queues (`midiFifo`, `controlFifo`, `hostActionFifo`, `debugLogFifo`, `learnCaptureFifo`) written solely by that port's CoreMIDI callback.
+- Message-thread `triggerPanic()` pushes exclusively to a dedicated `messageControlFifo_` (never sharing a CoreMIDI producer's SPSC queue) and transmits MIDI All-Notes-Off (`CC 123 = 0`, `CC 64 = 0`, Ch `1..16`) from the Message Thread.

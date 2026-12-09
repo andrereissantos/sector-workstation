@@ -63,5 +63,15 @@ int main() {
                 loopSamples == 384000,
                 failures);
 
+    // 5. Relative sign-bit encoder decoding
+    reportCheck("Relative sign-bit encoder decoding",
+                decodeRelativeSignBit(0x01) == 1 &&
+                    decodeRelativeSignBit(0x05) == 5 &&
+                    decodeRelativeSignBit(0x41) == -1 &&
+                    decodeRelativeSignBit(0x44) == -4 &&
+                    decodeRelativeSignBit(0x00) == 0 &&
+                    decodeRelativeSignBit(0x40) == 0,
+                failures);
+
     return failures == 0 ? 0 : 1;
 }

@@ -43,6 +43,9 @@ target_sources(SectorWorkstation
         src/app/Main.cpp
         src/audio/AudioEngine.cpp
         src/midi/MidiLogic.cpp
+        src/midi/MidiControllerProfile.cpp
+        src/midi/MidiLearnMap.cpp
+        src/midi/MidiControllerManager.cpp
         src/midi/KeyLabBridge.cpp
         src/looper/LooperEngine.cpp
         src/config/RigConfig.cpp
@@ -99,3 +102,52 @@ target_include_directories(SectorSmokeTest
 
 target_compile_features(SectorSmokeTest PRIVATE cxx_std_20)
 target_compile_options(SectorSmokeTest PRIVATE -Wall -Wextra)
+
+# JUCE-linked integration test executable (headless console app, zero GUI window overhead)
+juce_add_console_app(SectorIntegrationTest
+    PRODUCT_NAME "SectorIntegrationTest"
+)
+
+target_sources(SectorIntegrationTest
+    PRIVATE
+        tests/integration_test.cpp
+        src/midi/MidiLogic.cpp
+        src/midi/MidiControllerProfile.cpp
+        src/midi/MidiLearnMap.cpp
+        src/midi/MidiControllerManager.cpp
+        src/midi/KeyLabBridge.cpp
+)
+
+target_include_directories(SectorIntegrationTest
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+target_compile_definitions(SectorIntegrationTest
+    PRIVATE
+        JUCE_USE_CURL=0
+        JUCE_STRICT_REFCOUNTEDPOINTER=1
+        SECTOR_PROJECT_ROOT="${CMAKE_CURRENT_SOURCE_DIR}"
+)
+
+target_link_libraries(SectorIntegrationTest
+    PRIVATE
+        juce::juce_audio_basics
+        juce::juce_audio_devices
+        juce::juce_core
+        juce::juce_data_structures
+        juce::juce_events
+    PUBLIC
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_warning_flags
+)
+
+target_compile_features(SectorIntegrationTest PRIVATE cxx_std_20)
+target_compile_options(SectorIntegrationTest PRIVATE -Wall -Wextra)
+set_target_properties(SectorIntegrationTest PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
+
+enable_testing()
+add_test(NAME SectorSmokeTest COMMAND SectorSmokeTest)
+add_test(NAME SectorIntegrationTest COMMAND SectorIntegrationTest)

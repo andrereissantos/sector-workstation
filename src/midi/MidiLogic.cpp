@@ -210,6 +210,16 @@ float normalizedFromCc7Bit(int ccValue) noexcept {
     return static_cast<float>(clamped) / 127.0f;
 }
 
+int decodeRelativeSignBit(int ccValue) noexcept {
+    if (ccValue >= 0x01 && ccValue <= 0x3F) {
+        return ccValue;
+    }
+    if (ccValue >= 0x41 && ccValue <= 0x7F) {
+        return -(ccValue - 64);
+    }
+    return 0;
+}
+
 std::array<RtMidiEvent, 32> buildPanicMidiEvents() noexcept {
     std::array<RtMidiEvent, 32> events{};
     for (int ch = 0; ch < 16; ++ch) {

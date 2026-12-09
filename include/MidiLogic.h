@@ -90,6 +90,10 @@ private:
 float normalizedFromPitchBend(int pitchWheel14Bit) noexcept;
 float normalizedFromCc7Bit(int ccValue) noexcept;
 
+// Decode relative sign-bit MIDI encoder CC value:
+// 0x01..0x3F -> +1..+63; 0x41..0x7F -> -1..-63; 0x00 or 0x40 -> 0.
+int decodeRelativeSignBit(int ccValue) noexcept;
+
 // Generates the 32 Panic messages: CC 123 (All Notes Off) and CC 64 = 0 across MIDI channels 1..16.
 std::array<RtMidiEvent, 32> buildPanicMidiEvents() noexcept;
 
