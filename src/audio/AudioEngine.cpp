@@ -374,6 +374,14 @@ public:
                 const int voices = fallbackSynth_.render(buffer.getWritePointer(0), buffer.getWritePointer(1), numSamples);
                 st.activeVoiceCount.store(voices, std::memory_order_relaxed);
             }
+
+            // Per-strip serial AU/VST3 FX inserts on Virtual Instrument strips (Strips 0..5)
+            filteredMidi_.clear();
+            for (size_t s = 0; s < static_cast<size_t>(kNumInsertSlots); ++s) {
+                if (auto* fx = externalInserts_[s].load(std::memory_order_acquire)) {
+                    fx->processBlock(buffer, filteredMidi_);
+                }
+            }
         } else {
             if (numCh >= 2) {
                 std::memcpy(buffer.getWritePointer(1), buffer.getReadPointer(0), static_cast<size_t>(numSamples) * sizeof(float));
@@ -469,18 +477,22 @@ AudioEngine::~AudioEngine() {
 
 bool AudioEngine::initialise(const juce::File& projectRootDir) {
     projectRootDir_ = projectRootDir;
-    defaultRigFile_ = projectRootDir_.getChildFile("config").getChildFile("default_rig.json");
+    configDir_ = projectRootDir_.getChildFile("config");
+    settingsFile_ = configDir_.getChildFile("settings.json");
+    defaultRigFile_ = configDir_.getChildFile("default_rig.json");
     recordingsDir_ = projectRootDir_.getChildFile("recordings");
+
+    rigBankManager_.setConfigDirectory(configDir_);
+    config::loadAppSettingsFromFile(settingsFile_, appSettings_);
 
     pluginFormatManager_.addFormat(std::make_unique<juce::AudioUnitPluginFormat>());
     pluginFormatManager_.addFormat(std::make_unique<juce::VST3PluginFormat>());
 
-    if (defaultRigFile_.existsAsFile()) {
-        if (!config::loadRigFromFile(defaultRigFile_, rigConfig_)) {
+    if (!rigBankManager_.loadRig(appSettings_.activeRigId, rigConfig_)) {
+        appSettings_.activeRigId = "default_rig";
+        if (!rigBankManager_.loadRig("default_rig", rigConfig_)) {
             rigConfig_ = config::createDefaultRig();
         }
-    } else {
-        rigConfig_ = config::createDefaultRig();
     }
 
     syncConfigToAtomics();
@@ -555,6 +567,38 @@ bool AudioEngine::initialise(const juce::File& projectRootDir) {
         keyLabMidiFifo_,
         keyLabControlFifo_,
         [this](int stripIdx) { return getStripDisplayName(stripIdx); });
+
+    keyLabBridge_->manager().setProfilePreference(appSettings_.midiProfilePreference);
+    if (!appSettings_.midiLearnBindings.empty()) {
+        keyLabBridge_->manager().getLearnMap().setAllBindings(appSettings_.midiLearnBindings);
+    }
+    keyLabBridge_->manager().setHostActionCallback([this](midi::HostActionType action, int delta) {
+        switch (action) {
+            case midi::HostActionType::PrevRig:
+                switchRigByStep(-1);
+                break;
+            case midi::HostActionType::NextRig:
+                switchRigByStep(1);
+                break;
+            case midi::HostActionType::BankEncoderDelta:
+                if (delta != 0) switchRigByStep(delta > 0 ? 1 : -1);
+                break;
+            case midi::HostActionType::ConfirmRigSelection:
+                saveCurrentRigToDisk();
+                if (onStateChanged_) onStateChanged_();
+                break;
+            case midi::HostActionType::None:
+                break;
+        }
+    });
+    keyLabBridge_->manager().setLearnCapturedCallback([this](const midi::MidiLearnBinding&) {
+        if (keyLabBridge_) {
+            appSettings_.midiLearnBindings = keyLabBridge_->manager().getLearnMap().getAllBindings();
+            config::saveAppSettingsToFile(appSettings_, settingsFile_);
+        }
+        if (onStateChanged_) onStateChanged_();
+    });
+
     keyLabBridge_->start();
 
     return true;
@@ -563,10 +607,11 @@ bool AudioEngine::initialise(const juce::File& projectRootDir) {
 void AudioEngine::shutdown() {
     // Auto-save latest rig state (selected strip, faders, key splits, and every loaded plugin's
     // current getStateInformation() preset) BEFORE stopping/destroying plugin instances.
-    if (graph_ != nullptr && defaultRigFile_.getFullPathName().isNotEmpty()) {
+    if (graph_ != nullptr && configDir_.getFullPathName().isNotEmpty()) {
         const bool saved = saveCurrentRigToDisk();
+        config::saveAppSettingsToFile(appSettings_, settingsFile_);
         juce::Logger::writeToLog(saved
-            ? "Auto-saved latest rig & plugin states to " + defaultRigFile_.getFullPathName()
+            ? "Auto-saved latest rig & plugin states for '" + juce::String(appSettings_.activeRigId) + "'"
             : "Warning: Failed to auto-save rig on shutdown");
     }
 
@@ -593,7 +638,7 @@ void AudioEngine::shutdown() {
     for (auto& inst : instrumentPlugins_) {
         inst.reset();
     }
-    for (auto& stripInserts : inputInsertPlugins_) {
+    for (auto& stripInserts : insertPlugins_) {
         for (auto& fx : stripInserts) {
             fx.reset();
         }
@@ -605,21 +650,32 @@ void AudioEngine::scanInstalledPlugins() {
     discoveredPlugins_.clear();
 
     const juce::File userHome = juce::File::getSpecialLocation(juce::File::userHomeDirectory);
-    const std::array<std::pair<juce::File, std::pair<const char*, const char*>>, 4> searchSpecs = {{
-        {juce::File("/Library/Audio/Plug-Ins/Components"), {"*.component", "AU"}},
-        {userHome.getChildFile("Library/Audio/Plug-Ins/Components"), {"*.component", "AU"}},
-        {juce::File("/Library/Audio/Plug-Ins/VST3"), {"*.vst3", "VST3"}},
-        {userHome.getChildFile("Library/Audio/Plug-Ins/VST3"), {"*.vst3", "VST3"}}
-    }};
+    std::vector<std::tuple<juce::File, const char*, const char*>> searchSpecs = {
+        {juce::File("/Library/Audio/Plug-Ins/Components"), "*.component", "AU"},
+        {userHome.getChildFile("Library/Audio/Plug-Ins/Components"), "*.component", "AU"},
+        {juce::File("/Library/Audio/Plug-Ins/VST3"), "*.vst3", "VST3"},
+        {userHome.getChildFile("Library/Audio/Plug-Ins/VST3"), "*.vst3", "VST3"}
+    };
 
-    for (const auto& [dir, patternAndFmt] : searchSpecs) {
+    for (const auto& folder : appSettings_.customAuFolders) {
+        searchSpecs.emplace_back(juce::File(folder), "*.component", "AU");
+    }
+    for (const auto& folder : appSettings_.customVst3Folders) {
+        searchSpecs.emplace_back(juce::File(folder), "*.vst3", "VST3");
+    }
+
+    for (const auto& [dir, pattern, fmt] : searchSpecs) {
         if (!dir.isDirectory()) continue;
-        const auto [pattern, fmt] = patternAndFmt;
         for (const auto& entry : dir.findChildFiles(juce::File::findDirectories, false, pattern)) {
+            const std::string fullPath = entry.getFullPathName().toStdString();
+            const bool dup = std::any_of(discoveredPlugins_.begin(), discoveredPlugins_.end(),
+                                         [&](const DiscoveredPlugin& existing) { return existing.filePath == fullPath; });
+            if (dup) continue;
+
             DiscoveredPlugin item;
             item.name = entry.getFileNameWithoutExtension().toStdString();
             item.format = fmt;
-            item.filePath = entry.getFullPathName().toStdString();
+            item.filePath = fullPath;
             discoveredPlugins_.push_back(std::move(item));
             if (std::string(fmt) == "AU") {
                 discoveredPluginNames_.push_back(entry.getFileNameWithoutExtension().toStdString());
@@ -650,7 +706,7 @@ void AudioEngine::restoreSavedPluginsOnBoot() {
         }
     }
 
-    for (int i = kNumInstrumentStrips; i < kNumStrips; ++i) {
+    for (int i = 0; i < kNumStrips; ++i) {
         const auto& cfg = rigConfig_.strips[static_cast<size_t>(i)];
         for (int s = 0; s < kNumInsertSlots; ++s) {
             const auto sU = static_cast<size_t>(s);
@@ -1152,11 +1208,12 @@ bool AudioEngine::loadPluginIntoStrip(int stripIndex,
 
     // Only restore saved Base64 state if the plugin name matches what the state was saved for
     auto& stripCfg = rigConfig_.strips[idxU];
-    const bool samePlugin = (stripIndex < kNumInstrumentStrips)
+    const bool isInstrumentSlot = (stripIndex < kNumInstrumentStrips && insertSlot < 0);
+    const bool samePlugin = isInstrumentSlot
                                 ? (stripCfg.instrumentPlugin == pluginName)
                                 : (stripCfg.insertPlugins[slotU] == pluginName);
     if (samePlugin) {
-        const std::string& stateB64 = (stripIndex < kNumInstrumentStrips)
+        const std::string& stateB64 = isInstrumentSlot
                                           ? stripCfg.instrumentStateBase64
                                           : stripCfg.insertStatesBase64[slotU];
         if (!stateB64.empty()) {
@@ -1168,7 +1225,7 @@ bool AudioEngine::loadPluginIntoStrip(int stripIndex,
             }
         }
     } else {
-        if (stripIndex < kNumInstrumentStrips) {
+        if (isInstrumentSlot) {
             stripCfg.instrumentStateBase64.clear();
         } else {
             stripCfg.insertStatesBase64[slotU].clear();
@@ -1182,21 +1239,21 @@ bool AudioEngine::loadPluginIntoStrip(int stripIndex,
         return false;
     }
 
-    if (stripIndex < kNumInstrumentStrips) {
+    if (isInstrumentSlot) {
         stripProc->setExternalInstrument(nullptr);
         instrumentPlugins_[idxU] = std::move(instance);
         stripProc->setExternalInstrument(instrumentPlugins_[idxU].get());
         stripCfg.instrumentPlugin = pluginName;
     } else {
-        const auto audioStripIdx = static_cast<size_t>(stripIndex - kNumInstrumentStrips);
         stripProc->setExternalInsert(static_cast<int>(slotU), nullptr);
-        inputInsertPlugins_[audioStripIdx][slotU] = std::move(instance);
-        stripProc->setExternalInsert(static_cast<int>(slotU), inputInsertPlugins_[audioStripIdx][slotU].get());
+        insertPlugins_[idxU][slotU] = std::move(instance);
+        stripProc->setExternalInsert(static_cast<int>(slotU), insertPlugins_[idxU][slotU].get());
         stripCfg.insertPlugins[slotU] = pluginName;
     }
 
     juce::Logger::writeToLog("Loaded plugin '" + juce::String(pluginName) + "' (" + descs[0]->pluginFormatName
-        + ") into Strip " + juce::String(stripIndex + 1));
+        + ") into Strip " + juce::String(stripIndex + 1)
+        + (isInstrumentSlot ? "" : (" FX " + juce::String(slotU + 1))));
     return true;
 }
 
@@ -1205,12 +1262,12 @@ bool AudioEngine::isPluginCurrentlyLoaded(int stripIndex, const std::string& plu
         return false;
     }
     const auto idxU = static_cast<size_t>(stripIndex);
-    if (stripIndex < kNumInstrumentStrips) {
+    const bool isInstrumentSlot = (stripIndex < kNumInstrumentStrips && insertSlot < 0);
+    if (isInstrumentSlot) {
         return instrumentPlugins_[idxU] != nullptr && rigConfig_.strips[idxU].instrumentPlugin == pluginName;
     }
-    const auto audioIdx = static_cast<size_t>(stripIndex - kNumInstrumentStrips);
     const auto slotU = static_cast<size_t>(std::clamp(insertSlot < 0 ? 0 : insertSlot, 0, kNumInsertSlots - 1));
-    return inputInsertPlugins_[audioIdx][slotU] != nullptr && rigConfig_.strips[idxU].insertPlugins[slotU] == pluginName;
+    return insertPlugins_[idxU][slotU] != nullptr && rigConfig_.strips[idxU].insertPlugins[slotU] == pluginName;
 }
 
 bool AudioEngine::unloadPluginFromStrip(int stripIndex, int insertSlot) {
@@ -1224,7 +1281,8 @@ bool AudioEngine::unloadPluginFromStrip(int stripIndex, int insertSlot) {
                           ? dynamic_cast<StripAudioProcessor*>(stripNodes_[idxU]->getProcessor())
                           : nullptr;
 
-    if (stripIndex < kNumInstrumentStrips) {
+    const bool isInstrumentSlot = (stripIndex < kNumInstrumentStrips && insertSlot < 0);
+    if (isInstrumentSlot) {
         if (stripProc != nullptr) {
             stripProc->setExternalInstrument(nullptr);
         }
@@ -1233,12 +1291,11 @@ bool AudioEngine::unloadPluginFromStrip(int stripIndex, int insertSlot) {
         rigConfig_.strips[idxU].instrumentStateBase64.clear();
         juce::Logger::writeToLog("Cleared plugin on Strip " + juce::String(stripIndex + 1) + " (using built-in fallback synth)");
     } else {
-        const auto audioStripIdx = static_cast<size_t>(stripIndex - kNumInstrumentStrips);
         const auto slotU = static_cast<size_t>(std::clamp(insertSlot < 0 ? 0 : insertSlot, 0, kNumInsertSlots - 1));
         if (stripProc != nullptr) {
             stripProc->setExternalInsert(static_cast<int>(slotU), nullptr);
         }
-        inputInsertPlugins_[audioStripIdx][slotU].reset();
+        insertPlugins_[idxU][slotU].reset();
         rigConfig_.strips[idxU].insertPlugins[slotU].clear();
         rigConfig_.strips[idxU].insertStatesBase64[slotU].clear();
         juce::Logger::writeToLog("Cleared insert slot " + juce::String(slotU + 1) + " on Strip " + juce::String(stripIndex + 1));
@@ -1258,21 +1315,21 @@ bool AudioEngine::openPluginEditorForStrip(int stripIndex, int insertSlot) {
         return false;
     }
     const auto idxU = static_cast<size_t>(stripIndex);
+    const bool isInstrumentSlot = (stripIndex < kNumInstrumentStrips && insertSlot < 0);
 
     juce::AudioPluginInstance* targetPlugin = nullptr;
-    if (stripIndex < kNumInstrumentStrips) {
+    if (isInstrumentSlot) {
         if (instrumentPlugins_[idxU] == nullptr) {
             loadPluginIntoStrip(stripIndex, rigConfig_.strips[idxU].instrumentPlugin, -1);
         }
         targetPlugin = instrumentPlugins_[idxU].get();
     } else {
-        const auto audioIdx = static_cast<size_t>(stripIndex - kNumInstrumentStrips);
         const int slot = std::clamp(insertSlot < 0 ? 0 : insertSlot, 0, kNumInsertSlots - 1);
         const auto slotU = static_cast<size_t>(slot);
-        if (inputInsertPlugins_[audioIdx][slotU] == nullptr) {
+        if (insertPlugins_[idxU][slotU] == nullptr) {
             loadPluginIntoStrip(stripIndex, rigConfig_.strips[idxU].insertPlugins[slotU], slot);
         }
-        targetPlugin = inputInsertPlugins_[audioIdx][slotU].get();
+        targetPlugin = insertPlugins_[idxU][slotU].get();
     }
 
     if (targetPlugin == nullptr) {
@@ -1322,14 +1379,12 @@ bool AudioEngine::saveCurrentRigToDisk() {
             juce::MemoryBlock block;
             instrumentPlugins_[idxU]->getStateInformation(block);
             cfg.instrumentStateBase64 = config::encodeStateBase64(block);
-        } else if (i >= kNumInstrumentStrips) {
-            const auto audioIdx = static_cast<size_t>(i - kNumInstrumentStrips);
-            for (size_t s = 0; s < static_cast<size_t>(kNumInsertSlots); ++s) {
-                if (inputInsertPlugins_[audioIdx][s] != nullptr) {
-                    juce::MemoryBlock block;
-                    inputInsertPlugins_[audioIdx][s]->getStateInformation(block);
-                    cfg.insertStatesBase64[s] = config::encodeStateBase64(block);
-                }
+        }
+        for (size_t s = 0; s < static_cast<size_t>(kNumInsertSlots); ++s) {
+            if (insertPlugins_[idxU][s] != nullptr) {
+                juce::MemoryBlock block;
+                insertPlugins_[idxU][s]->getStateInformation(block);
+                cfg.insertStatesBase64[s] = config::encodeStateBase64(block);
             }
         }
     }
@@ -1339,7 +1394,195 @@ bool AudioEngine::saveCurrentRigToDisk() {
         if (bars > 0) rigConfig_.padLengthBars[p] = bars;
     }
 
-    return config::saveRigToFile(rigConfig_, defaultRigFile_);
+    return rigBankManager_.saveRig(appSettings_.activeRigId, rigConfig_);
+}
+
+std::vector<config::RigBankEntry> AudioEngine::listRigs() const {
+    return rigBankManager_.listRigs(appSettings_.setlistOrder);
+}
+
+bool AudioEngine::switchToRig(const std::string& rigId) {
+    if (rigId.empty()) return false;
+    if (rigId == appSettings_.activeRigId) return true;
+
+    // 1. Persist current rig & loaded plugin states before switching
+    saveCurrentRigToDisk();
+
+    // 2. Load target rig JSON
+    RigStateConfig nextRig{};
+    if (!rigBankManager_.loadRig(rigId, nextRig)) {
+        return false;
+    }
+
+    // 3. Unload existing live plugin instances cleanly (audio-thread pointers nulled first)
+    for (int i = 0; i < kNumStrips; ++i) {
+        const auto idxU = static_cast<size_t>(i);
+        pluginEditorWindows_[idxU].reset();
+        auto* stripProc = (stripNodes_[idxU] != nullptr)
+                              ? dynamic_cast<StripAudioProcessor*>(stripNodes_[idxU]->getProcessor())
+                              : nullptr;
+        if (i < kNumInstrumentStrips) {
+            if (stripProc != nullptr) stripProc->setExternalInstrument(nullptr);
+            instrumentPlugins_[idxU].reset();
+        }
+        for (size_t s = 0; s < static_cast<size_t>(kNumInsertSlots); ++s) {
+            if (stripProc != nullptr) stripProc->setExternalInsert(static_cast<int>(s), nullptr);
+            insertPlugins_[idxU][s].reset();
+        }
+    }
+
+    // 4. Swap config, sync atomics & looper clock, restore saved plugins
+    rigConfig_ = std::move(nextRig);
+    appSettings_.activeRigId = rigId;
+    config::saveAppSettingsToFile(appSettings_, settingsFile_);
+
+    syncConfigToAtomics();
+    for (int p = 0; p < kNumLooperPads; ++p) {
+        looperEngine_.setPadLengthBarsRt(p, rigConfig_.padLengthBars[static_cast<size_t>(p)]);
+    }
+    looperEngine_.setBpmRt(rigConfig_.bpm);
+    looperEngine_.setMetronomeEnabledRt(rigConfig_.metronomeEnabled);
+    looperEngine_.setLoopEnabledRt(rigConfig_.loopEnabled);
+
+    restoreSavedPluginsOnBoot();
+    juce::Logger::writeToLog("Switched live rig to '" + juce::String(rigConfig_.rigName) + "' [" + juce::String(rigId) + "]");
+    if (onStateChanged_) onStateChanged_();
+    return true;
+}
+
+bool AudioEngine::switchRigByStep(int delta) {
+    const std::string nextId = rigBankManager_.getAdjacentRigId(
+        appSettings_.activeRigId, delta, appSettings_.setlistOrder);
+    if (nextId.empty() || nextId == appSettings_.activeRigId) {
+        return false;
+    }
+    return switchToRig(nextId);
+}
+
+std::string AudioEngine::saveRigAs(const std::string& displayName) {
+    saveCurrentRigToDisk();
+    const std::string newId = rigBankManager_.createRig(displayName, rigConfig_);
+    if (!newId.empty()) {
+        appSettings_.activeRigId = newId;
+        rigConfig_.rigName = displayName.empty() ? newId : displayName;
+        config::saveAppSettingsToFile(appSettings_, settingsFile_);
+        if (onStateChanged_) onStateChanged_();
+    }
+    return newId;
+}
+
+bool AudioEngine::deleteRig(const std::string& rigId) {
+    if (rigId.empty() || rigId == "default_rig") {
+        return false;
+    }
+    if (rigId == appSettings_.activeRigId) {
+        switchToRig("default_rig");
+    }
+    const bool ok = rigBankManager_.deleteRig(rigId);
+    if (ok && onStateChanged_) onStateChanged_();
+    return ok;
+}
+
+bool AudioEngine::addCustomPluginFolder(const std::string& format, const std::string& folderPath) {
+    const bool added = (format == "AU")
+                           ? config::addCustomPluginFolder(appSettings_.customAuFolders, folderPath)
+                           : config::addCustomPluginFolder(appSettings_.customVst3Folders, folderPath);
+    if (added) {
+        config::saveAppSettingsToFile(appSettings_, settingsFile_);
+        scanInstalledPlugins();
+    }
+    return added;
+}
+
+bool AudioEngine::removeCustomPluginFolder(const std::string& format, const std::string& folderPath) {
+    const bool removed = (format == "AU")
+                             ? config::removeCustomPluginFolder(appSettings_.customAuFolders, folderPath)
+                             : config::removeCustomPluginFolder(appSettings_.customVst3Folders, folderPath);
+    if (removed) {
+        config::saveAppSettingsToFile(appSettings_, settingsFile_);
+        scanInstalledPlugins();
+    }
+    return removed;
+}
+
+void AudioEngine::rescanPlugins() {
+    scanInstalledPlugins();
+}
+
+std::vector<AudioDeviceInventoryItem> AudioEngine::getAudioDeviceInventory() const {
+    std::vector<AudioDeviceInventoryItem> items;
+    auto* currentDev = deviceManager_.getCurrentAudioDevice();
+    const juce::String currentName = currentDev ? currentDev->getName() : juce::String{};
+
+    for (auto* deviceType : deviceManager_.getAvailableDeviceTypes()) {
+        const auto outNames = deviceType->getDeviceNames(false);
+        const auto inNames = deviceType->getDeviceNames(true);
+        for (const auto& name : outNames) {
+            AudioDeviceInventoryItem item;
+            item.name = name.toStdString();
+            item.typeName = deviceType->getTypeName().toStdString();
+            item.isActive = (name == currentName);
+            if (item.isActive && currentDev != nullptr) {
+                item.inputChannels = currentDev->getActiveInputChannels().countNumberOfSetBits();
+                item.outputChannels = currentDev->getActiveOutputChannels().countNumberOfSetBits();
+            } else {
+                item.inputChannels = inNames.contains(name) ? 2 : 0;
+                item.outputChannels = 2;
+            }
+            items.push_back(std::move(item));
+        }
+    }
+    return items;
+}
+
+midi::DeviceInventory AudioEngine::getMidiDeviceInventory() const {
+    if (keyLabBridge_) {
+        return keyLabBridge_->manager().getDeviceInventory();
+    }
+    return {};
+}
+
+void AudioEngine::setMidiProfilePreference(const std::string& profileIdOrAuto) {
+    appSettings_.midiProfilePreference = profileIdOrAuto.empty() ? "auto" : profileIdOrAuto;
+    config::saveAppSettingsToFile(appSettings_, settingsFile_);
+    if (keyLabBridge_) {
+        keyLabBridge_->manager().setProfilePreference(appSettings_.midiProfilePreference);
+    }
+}
+
+void AudioEngine::refreshMidiDevices() {
+    if (keyLabBridge_) {
+        keyLabBridge_->manager().refreshDevices();
+    }
+}
+
+void AudioEngine::startMidiLearn(ControlCommandType action, int targetIndex) {
+    if (keyLabBridge_) {
+        keyLabBridge_->manager().getLearnMap().startLearn(action, targetIndex);
+    }
+}
+
+void AudioEngine::cancelMidiLearn() {
+    if (keyLabBridge_) {
+        keyLabBridge_->manager().getLearnMap().cancelLearn();
+    }
+}
+
+bool AudioEngine::removeMidiLearnBinding(int index) {
+    if (!keyLabBridge_) return false;
+    const bool ok = keyLabBridge_->manager().getLearnMap().removeBindingAt(index);
+    if (ok) {
+        appSettings_.midiLearnBindings = keyLabBridge_->manager().getLearnMap().getAllBindings();
+        config::saveAppSettingsToFile(appSettings_, settingsFile_);
+    }
+    return ok;
+}
+
+void AudioEngine::clearMidiLearnBindings() {
+    if (!keyLabBridge_) return;
+    keyLabBridge_->manager().getLearnMap().clearAll();
+    appSettings_.midiLearnBindings.clear();
+    config::saveAppSettingsToFile(appSettings_, settingsFile_);
 }
 
 looper::StemExportResult AudioEngine::exportRecordedStems() {

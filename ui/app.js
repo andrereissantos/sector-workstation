@@ -102,11 +102,18 @@
       masterPeakL: 0,
       masterPeakR: 0,
       selectedBars: 4,
+      rigName: "Default Live Rig",
+      activeRigId: "default_rig",
+      rigBanks: [
+        { id: "default_rig", rigName: "Default Live Rig", bpm: 110, bankNumber: 1, isDefault: true }
+      ],
       activeNotes: [],
       strips: DEFAULT_STRIP_DEFS.map((def, idx) => ({
         index: idx,
         name: def.name,
         pluginName: def.pluginName,
+        insert1: "",
+        insert2: "",
         icon: def.icon,
         color: STRIP_COLORS[idx],
         gain: def.gain,
@@ -131,7 +138,45 @@
     };
   }
 
+  function createDefaultSetup() {
+    return {
+      audioDevices: [
+        { name: "Scarlett 2i2 USB", typeName: "CoreAudio", inputChannels: 2, outputChannels: 2, isActive: true }
+      ],
+      sampleRate: 48000,
+      blockSize: 128,
+      midiInputs: [],
+      midiOutputs: [],
+      activeProfileId: "auto",
+      activeProfileDisplayName: "Auto-Detect",
+      profilePreference: "auto",
+      availableProfiles: [
+        { id: "auto", displayName: "Auto-Detect" },
+        { id: "keylab_88_mk2", displayName: "KeyLab 88 MkII" },
+        { id: "keylab_minilab", displayName: "KeyLab / MiniLab" },
+        { id: "generic", displayName: "Generic MIDI" }
+      ],
+      defaultPluginFolders: [
+        "/Library/Audio/Plug-Ins/Components (AU)",
+        "/Library/Audio/Plug-Ins/VST3 (VST3)"
+      ],
+      customAuFolders: [],
+      customVst3Folders: [],
+      auPluginCount: 0,
+      vst3PluginCount: 0,
+      activeRigId: "default_rig",
+      rigBanks: [
+        { id: "default_rig", rigName: "Default Live Rig", bpm: 110, bankNumber: 1, isDefault: true }
+      ],
+      midiLearnBindings: []
+    };
+  }
+
   let currentState = createDefaultState();
+  let currentSetup = createDefaultSetup();
+  let activeView = "perform";
+  let isMidiLearning = false;
+  let lastRigSelectSignature = "";
   let activeDrag = null; // { type: "stripGain", stripIndex } | { type: "masterGain" } | { type: "splitHandle", stripIndex, side }
   const tapTimestamps = [];
   const localPressedNotes = new Set();
@@ -173,6 +218,44 @@
     dom.btnExportStems = document.getElementById("btn-export-stems");
     dom.btnPanic = document.getElementById("btn-panic");
 
+    dom.tabPerform = document.getElementById("tab-perform");
+    dom.tabSetup = document.getElementById("tab-setup");
+    dom.performView = document.getElementById("perform-view");
+    dom.setupView = document.getElementById("setup-view");
+
+    dom.btnRigPrev = document.getElementById("btn-rig-prev");
+    dom.rigBankSelect = document.getElementById("rig-bank-select");
+    dom.btnRigNext = document.getElementById("btn-rig-next");
+    dom.btnRigSaveAs = document.getElementById("btn-rig-save-as");
+
+    dom.setupAudioSpecs = document.getElementById("setup-audio-specs");
+    dom.setupAudioList = document.getElementById("setup-audio-list");
+    dom.setupMidiList = document.getElementById("setup-midi-list");
+    dom.setupProfileSelect = document.getElementById("setup-profile-select");
+    dom.setupRefreshHwBtn = document.getElementById("setup-refresh-hw-btn");
+
+    dom.setupAuCount = document.getElementById("setup-au-count");
+    dom.setupVst3Count = document.getElementById("setup-vst3-count");
+    dom.setupDefaultFolders = document.getElementById("setup-default-folders");
+    dom.setupCustomFolders = document.getElementById("setup-custom-folders");
+    dom.setupFolderFormat = document.getElementById("setup-folder-format");
+    dom.setupFolderInput = document.getElementById("setup-folder-input");
+    dom.setupAddFolderBtn = document.getElementById("setup-add-folder-btn");
+    dom.setupRescanPluginsBtn = document.getElementById("setup-rescan-plugins-btn");
+
+    dom.setupCardRigs = document.getElementById("setup-card-rigs");
+    dom.setupActiveRigBadge = document.getElementById("setup-active-rig-badge");
+    dom.setupRigList = document.getElementById("setup-rig-list");
+    dom.setupNewRigName = document.getElementById("setup-new-rig-name");
+    dom.setupSaveRigBtn = document.getElementById("setup-save-rig-btn");
+
+    dom.setupLearnStatus = document.getElementById("setup-learn-status");
+    dom.setupLearnTarget = document.getElementById("setup-learn-target");
+    dom.setupLearnBtn = document.getElementById("setup-learn-btn");
+    dom.setupLearnCancelBtn = document.getElementById("setup-learn-cancel-btn");
+    dom.setupLearnList = document.getElementById("setup-learn-list");
+    dom.setupLearnClearBtn = document.getElementById("setup-learn-clear-btn");
+
     dom.stripsGrid = document.getElementById("strips-grid");
     dom.padsGrid = document.getElementById("pads-grid");
     dom.barButtons = Array.from(document.querySelectorAll("#bar-selector .btn-bar"));
@@ -210,7 +293,10 @@
           <span class="strip-icon-box">${ICON_SVGS[def.icon] || ICON_SVGS.piano}</span>
           <div class="strip-titles">
             <div class="strip-name">${def.name}</div>
-            <div class="strip-plugin">${def.pluginName}</div>
+            <div class="strip-plugin-row">
+              <div class="strip-plugin">${def.pluginName}</div>
+              <span class="strip-fx-badge" hidden>+FX</span>
+            </div>
           </div>
         </div>
 
@@ -251,6 +337,7 @@
       const iconBoxEl = tile.querySelector(".strip-icon-box");
       const nameEl = tile.querySelector(".strip-name");
       const pluginEl = tile.querySelector(".strip-plugin");
+      const fxBadgeEl = tile.querySelector(".strip-fx-badge");
       const meterLEl = tile.querySelector(".meter-l");
       const meterREl = tile.querySelector(".meter-r");
       const faderEl = tile.querySelector(".strip-fader");
@@ -347,6 +434,7 @@
         iconBoxEl,
         nameEl,
         pluginEl,
+        fxBadgeEl,
         meterLEl,
         meterREl,
         faderEl,
@@ -828,6 +916,62 @@
       sendAction("exportStems", {});
     });
 
+    // View Switcher (PERFORM / SETUP)
+    if (dom.tabPerform) {
+      dom.tabPerform.addEventListener("click", () => setActiveView("perform"));
+    }
+    if (dom.tabSetup) {
+      dom.tabSetup.addEventListener("click", () => {
+        setActiveView("setup");
+        sendAction("requestSetup", {});
+      });
+    }
+
+    // Rig / Song Bank Switcher
+    if (dom.btnRigPrev) {
+      dom.btnRigPrev.addEventListener("click", () => {
+        if (!hasJuceBackend()) stepRigPreview(-1);
+        sendAction("stepRig", { delta: -1 });
+      });
+    }
+    if (dom.btnRigNext) {
+      dom.btnRigNext.addEventListener("click", () => {
+        if (!hasJuceBackend()) stepRigPreview(1);
+        sendAction("stepRig", { delta: 1 });
+      });
+    }
+    if (dom.rigBankSelect) {
+      dom.rigBankSelect.addEventListener("change", () => {
+        const rigId = dom.rigBankSelect.value;
+        if (!rigId) return;
+        if (!hasJuceBackend()) {
+          currentState.activeRigId = rigId;
+          const found = (currentState.rigBanks || []).find((r) => r.id === rigId);
+          if (found) currentState.rigName = found.rigName;
+          renderRigBankBar();
+        }
+        sendAction("switchRig", { rigId });
+      });
+    }
+    if (dom.btnRigSaveAs) {
+      dom.btnRigSaveAs.addEventListener("click", () => {
+        setActiveView("setup");
+        sendAction("requestSetup", {});
+        if (dom.setupCardRigs) {
+          dom.setupCardRigs.classList.add("is-highlight");
+          setTimeout(() => dom.setupCardRigs && dom.setupCardRigs.classList.remove("is-highlight"), 1200);
+        }
+        setTimeout(() => {
+          if (dom.setupNewRigName) {
+            dom.setupNewRigName.focus();
+            dom.setupNewRigName.select();
+          }
+        }, 30);
+      });
+    }
+
+    bindSetupControls();
+
     dom.btnPanic.addEventListener("click", () => {
       dom.btnPanic.classList.add("is-flash");
       setTimeout(() => dom.btnPanic.classList.remove("is-flash"), 180);
@@ -944,6 +1088,62 @@
     dom.btnLoop.setAttribute("aria-pressed", String(Boolean(currentState.isLooping)));
     dom.btnMultiLayer.classList.toggle("is-active", Boolean(currentState.multiLayer));
     dom.btnMultiLayer.setAttribute("aria-pressed", String(Boolean(currentState.multiLayer)));
+
+    renderRigBankBar();
+  }
+
+  function renderRigBankBar() {
+    if (!dom.rigBankSelect) return;
+    const banks = Array.isArray(currentState.rigBanks) && currentState.rigBanks.length > 0
+      ? currentState.rigBanks
+      : [{ id: currentState.activeRigId || "default_rig", rigName: currentState.rigName || "Default Live Rig", bpm: currentState.bpm || 110, bankNumber: 1, isDefault: true }];
+    const activeId = currentState.activeRigId || banks[0].id;
+    const sig = banks.map((r) => `${r.id}:${r.bankNumber}:${r.rigName}:${r.bpm}`).join("|") + "::" + activeId;
+
+    if (sig !== lastRigSelectSignature) {
+      lastRigSelectSignature = sig;
+      dom.rigBankSelect.innerHTML = "";
+      for (const r of banks) {
+        const opt = document.createElement("option");
+        opt.value = r.id;
+        const num = String(r.bankNumber || 1).padStart(2, "0");
+        opt.textContent = `#${num} ${r.rigName}`;
+        if (r.id === activeId) opt.selected = true;
+        dom.rigBankSelect.appendChild(opt);
+      }
+      dom.rigBankSelect.value = activeId;
+    }
+  }
+
+  function stepRigPreview(delta) {
+    const banks = currentState.rigBanks || [];
+    if (banks.length === 0) return;
+    const idx = Math.max(0, banks.findIndex((r) => r.id === currentState.activeRigId));
+    const nextIdx = (idx + delta + banks.length) % banks.length;
+    currentState.activeRigId = banks[nextIdx].id;
+    currentState.rigName = banks[nextIdx].rigName;
+    renderRigBankBar();
+  }
+
+  function setActiveView(view) {
+    activeView = view === "setup" ? "setup" : "perform";
+    const isSetup = activeView === "setup";
+
+    if (dom.performView) dom.performView.hidden = isSetup;
+    if (dom.setupView) dom.setupView.hidden = !isSetup;
+
+    if (dom.tabPerform) {
+      dom.tabPerform.classList.toggle("is-active", !isSetup);
+      dom.tabPerform.setAttribute("aria-selected", String(!isSetup));
+    }
+    if (dom.tabSetup) {
+      dom.tabSetup.classList.toggle("is-active", isSetup);
+      dom.tabSetup.setAttribute("aria-selected", String(isSetup));
+    }
+
+    if (isSetup) {
+      renderSetupView();
+    }
   }
 
   function renderStripsAndZones() {
@@ -960,7 +1160,19 @@
       ref.tile.classList.toggle("is-muted", Boolean(st.muted));
 
       if (ref.nameEl.textContent !== st.name) ref.nameEl.textContent = st.name;
-      if (ref.pluginEl.textContent !== st.pluginName) ref.pluginEl.textContent = st.pluginName;
+      const primaryPlugin = i < 6 ? (st.pluginName || "") : (st.pluginName || st.insert1 || "");
+      if (ref.pluginEl.textContent !== primaryPlugin) ref.pluginEl.textContent = primaryPlugin;
+
+      if (ref.fxBadgeEl) {
+        const fx1 = (st.insert1 || "").trim();
+        const fx2 = (st.insert2 || "").trim();
+        const hasFx = Boolean(fx1 || fx2);
+        ref.fxBadgeEl.hidden = !hasFx;
+        if (hasFx) {
+          const fxNames = [fx1, fx2].filter(Boolean).join(" + ");
+          ref.fxBadgeEl.title = `FX Chain: ${fxNames}`;
+        }
+      }
 
       if (st.icon && st.icon !== ref.lastIcon && ICON_SVGS[st.icon]) {
         ref.iconBoxEl.innerHTML = ICON_SVGS[st.icon];
@@ -1210,6 +1422,16 @@
     if (typeof incoming.selectedBars === "number") currentState.selectedBars = incoming.selectedBars;
     if (typeof incoming.padBars === "number") currentState.selectedBars = incoming.padBars;
 
+    if (incoming.rigName !== undefined) currentState.rigName = String(incoming.rigName);
+    if (incoming.activeRigId !== undefined) {
+      currentState.activeRigId = String(incoming.activeRigId);
+      currentSetup.activeRigId = currentState.activeRigId;
+    }
+    if (Array.isArray(incoming.rigBanks)) {
+      currentState.rigBanks = incoming.rigBanks;
+      currentSetup.rigBanks = incoming.rigBanks;
+    }
+
     if (incoming.activeNotes !== undefined) {
       currentState.activeNotes = incoming.activeNotes;
     }
@@ -1329,6 +1551,8 @@
     const st = currentState.strips[stripIndex];
     if (!st) return "";
     if (stripIndex < 6) {
+      if (insertSlot === 0) return st.insert1 || "";
+      if (insertSlot === 1) return st.insert2 || "";
       return st.pluginName || "";
     }
     return insertSlot === 1 ? (st.insert2 || "") : (st.insert1 || "");
@@ -1351,11 +1575,19 @@
     els.title.textContent = "Tweak & Remap: " + (st ? st.name : "Strip " + (stripIndex + 1));
     els.nameInput.value = st ? st.name : "";
     els.searchInput.value = "";
-    els.slotTabs.hidden = stripIndex < 6;
 
-    els.slotTabs.querySelectorAll(".tweak-slot-tab").forEach((btn) => {
-      btn.classList.toggle("is-active", Number(btn.dataset.slot) === tweakModalState.insertSlot);
-    });
+    els.slotTabs.hidden = false;
+    if (stripIndex < 6) {
+      els.slotTabs.innerHTML =
+        '<button class="tweak-slot-tab is-active" type="button" data-slot="-1">Instrument</button>' +
+        '<button class="tweak-slot-tab" type="button" data-slot="0">FX 1</button>' +
+        '<button class="tweak-slot-tab" type="button" data-slot="1">FX 2</button>';
+    } else {
+      els.slotTabs.innerHTML =
+        '<button class="tweak-slot-tab is-active" type="button" data-slot="0">Insert 1</button>' +
+        '<button class="tweak-slot-tab" type="button" data-slot="1">Insert 2</button>';
+    }
+
     document.querySelectorAll(".tweak-fmt-btn").forEach((btn) => {
       btn.classList.toggle("is-active", btn.dataset.fmt === "ALL");
     });
@@ -1378,13 +1610,20 @@
     els.backdrop.setAttribute("aria-hidden", "true");
   }
 
+  function getTweakEmptyLabel(stripIndex, insertSlot) {
+    if (stripIndex < 6 && insertSlot === -1) {
+      return "Built-in Synth (No External Plugin)";
+    }
+    return "Dry / Bypassed (No Insert FX)";
+  }
+
   function renderTweakModalContent() {
     if (!tweakModalState.open) return;
     const els = getTweakEls();
     if (!els.pluginList) return;
 
     const currentName = getCurrentMappedPluginName(tweakModalState.stripIndex, tweakModalState.insertSlot);
-    const emptyLabel = tweakModalState.stripIndex < 6 ? "Built-in Synth (No External Plugin)" : "Dry / Bypassed (No Insert FX)";
+    const emptyLabel = getTweakEmptyLabel(tweakModalState.stripIndex, tweakModalState.insertSlot);
     els.currentPlugin.textContent = currentName || emptyLabel;
     els.openGuiBtn.disabled = !currentName;
     els.openGuiBtn.style.opacity = currentName ? "1" : "0.45";
@@ -1492,14 +1731,14 @@
       els.title.textContent = "Tweak & Remap: " + nextName;
     });
 
-    els.slotTabs.querySelectorAll(".tweak-slot-tab").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        tweakModalState.insertSlot = Number(btn.dataset.slot);
-        els.slotTabs.querySelectorAll(".tweak-slot-tab").forEach((b) => {
-          b.classList.toggle("is-active", b === btn);
-        });
-        renderTweakModalContent();
+    els.slotTabs.addEventListener("click", (ev) => {
+      const btn = ev.target.closest(".tweak-slot-tab");
+      if (!btn || !els.slotTabs.contains(btn)) return;
+      tweakModalState.insertSlot = Number(btn.dataset.slot);
+      els.slotTabs.querySelectorAll(".tweak-slot-tab").forEach((b) => {
+        b.classList.toggle("is-active", b === btn);
       });
+      renderTweakModalContent();
     });
 
     els.openGuiBtn.addEventListener("click", () => {
@@ -1536,6 +1775,557 @@
     });
   }
 
+  // =========================================================================
+  // SETUP VIEW (2x2 Hardware, Plugin Folders, Rig Banks, MIDI Learn)
+  // =========================================================================
+
+  const MIDI_ACTION_LABELS = {
+    0: "Strip Gain",
+    1: "Strip Pan",
+    2: "Strip Mute",
+    3: "Strip Solo",
+    4: "Strip Arm",
+    5: "Strip Monitor",
+    6: "Key Zone",
+    7: "Master Volume",
+    8: "Multi-Layer",
+    9: "Metronome",
+    10: "Loop Mode",
+    11: "Play",
+    12: "Stop",
+    13: "Record",
+    14: "Tempo BPM",
+    15: "Trigger Pad",
+    16: "Clear Pad",
+    17: "Pad Bars",
+    18: "Select Strip",
+    19: "Panic",
+    20: "Prev Rig",
+    21: "Next Rig"
+  };
+
+  const MIDI_SOURCE_TYPES = {
+    0: "CC",
+    1: "Note",
+    2: "PitchBend"
+  };
+
+  function bindSetupControls() {
+    if (dom.setupProfileSelect) {
+      dom.setupProfileSelect.addEventListener("change", () => {
+        const profileId = dom.setupProfileSelect.value || "auto";
+        currentSetup.profilePreference = profileId;
+        sendAction("setMidiProfile", { profileId });
+      });
+    }
+
+    if (dom.setupRefreshHwBtn) {
+      dom.setupRefreshHwBtn.addEventListener("click", () => {
+        sendAction("refreshMidiDevices", {});
+      });
+    }
+
+    const submitCustomFolder = () => {
+      if (!dom.setupFolderInput || !dom.setupFolderFormat) return;
+      const path = dom.setupFolderInput.value.trim();
+      const format = dom.setupFolderFormat.value || "VST3";
+      if (!path) return;
+      if (!hasJuceBackend()) {
+        const target = format === "AU" ? currentSetup.customAuFolders : currentSetup.customVst3Folders;
+        if (!target.includes(path)) target.push(path);
+        renderSetupPluginsCard();
+      }
+      dom.setupFolderInput.value = "";
+      sendAction("addPluginFolder", { format, path });
+    };
+
+    if (dom.setupAddFolderBtn) {
+      dom.setupAddFolderBtn.addEventListener("click", submitCustomFolder);
+    }
+    if (dom.setupFolderInput) {
+      dom.setupFolderInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          submitCustomFolder();
+        }
+      });
+    }
+
+    if (dom.setupRescanPluginsBtn) {
+      dom.setupRescanPluginsBtn.addEventListener("click", () => {
+        sendAction("rescanPlugins", {});
+      });
+    }
+
+    const submitNewRig = () => {
+      if (!dom.setupNewRigName) return;
+      const name = dom.setupNewRigName.value.trim();
+      if (!name) return;
+      if (!hasJuceBackend()) {
+        const nextBank = (currentSetup.rigBanks || []).length + 1;
+        const newId = "rig_" + Date.now();
+        const newRig = { id: newId, rigName: name, bpm: currentState.bpm || 110, bankNumber: nextBank, isDefault: false };
+        currentSetup.rigBanks.push(newRig);
+        currentSetup.activeRigId = newId;
+        currentState.rigBanks = currentSetup.rigBanks;
+        currentState.activeRigId = newId;
+        currentState.rigName = name;
+        renderRigBankBar();
+        renderSetupRigsCard();
+      }
+      dom.setupNewRigName.value = "";
+      sendAction("saveRigAs", { name });
+    };
+
+    if (dom.setupSaveRigBtn) {
+      dom.setupSaveRigBtn.addEventListener("click", submitNewRig);
+    }
+    if (dom.setupNewRigName) {
+      dom.setupNewRigName.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          submitNewRig();
+        }
+      });
+    }
+
+    if (dom.setupLearnBtn) {
+      dom.setupLearnBtn.addEventListener("click", () => {
+        if (!dom.setupLearnTarget) return;
+        const parts = String(dom.setupLearnTarget.value || "7:0").split(":");
+        const targetAction = Number(parts[0]) || 0;
+        const targetIndex = Number(parts[1]) || 0;
+        isMidiLearning = true;
+        renderSetupLearnStatus();
+        sendAction("startMidiLearn", { targetAction, targetIndex });
+      });
+    }
+
+    if (dom.setupLearnCancelBtn) {
+      dom.setupLearnCancelBtn.addEventListener("click", () => {
+        isMidiLearning = false;
+        renderSetupLearnStatus();
+        sendAction("cancelMidiLearn", {});
+      });
+    }
+
+    if (dom.setupLearnClearBtn) {
+      dom.setupLearnClearBtn.addEventListener("click", () => {
+        if (!hasJuceBackend()) {
+          currentSetup.midiLearnBindings = [];
+          renderSetupLearnCard();
+        }
+        sendAction("clearMidiLearn", {});
+      });
+    }
+  }
+
+  function mergeIncomingSetup(incoming) {
+    if (!incoming || typeof incoming !== "object") return;
+
+    if (Array.isArray(incoming.audioDevices)) currentSetup.audioDevices = incoming.audioDevices;
+    if (typeof incoming.sampleRate === "number") currentSetup.sampleRate = incoming.sampleRate;
+    if (typeof incoming.blockSize === "number") currentSetup.blockSize = incoming.blockSize;
+    if (Array.isArray(incoming.midiInputs)) currentSetup.midiInputs = incoming.midiInputs;
+    if (Array.isArray(incoming.midiOutputs)) currentSetup.midiOutputs = incoming.midiOutputs;
+    if (incoming.activeProfileId !== undefined) currentSetup.activeProfileId = String(incoming.activeProfileId);
+    if (incoming.activeProfileDisplayName !== undefined) currentSetup.activeProfileDisplayName = String(incoming.activeProfileDisplayName);
+    if (incoming.profilePreference !== undefined) currentSetup.profilePreference = String(incoming.profilePreference);
+    if (Array.isArray(incoming.availableProfiles)) currentSetup.availableProfiles = incoming.availableProfiles;
+
+    if (Array.isArray(incoming.defaultPluginFolders)) currentSetup.defaultPluginFolders = incoming.defaultPluginFolders;
+    if (Array.isArray(incoming.customAuFolders)) currentSetup.customAuFolders = incoming.customAuFolders;
+    if (Array.isArray(incoming.customVst3Folders)) currentSetup.customVst3Folders = incoming.customVst3Folders;
+    if (typeof incoming.auPluginCount === "number") currentSetup.auPluginCount = incoming.auPluginCount;
+    if (typeof incoming.vst3PluginCount === "number") currentSetup.vst3PluginCount = incoming.vst3PluginCount;
+
+    if (incoming.activeRigId !== undefined) {
+      currentSetup.activeRigId = String(incoming.activeRigId);
+      currentState.activeRigId = currentSetup.activeRigId;
+    }
+    if (Array.isArray(incoming.rigBanks)) {
+      currentSetup.rigBanks = incoming.rigBanks;
+      currentState.rigBanks = incoming.rigBanks;
+    }
+
+    if (Array.isArray(incoming.midiLearnBindings)) {
+      const prevLen = (currentSetup.midiLearnBindings || []).length;
+      currentSetup.midiLearnBindings = incoming.midiLearnBindings;
+      if (isMidiLearning && incoming.midiLearnBindings.length !== prevLen) {
+        isMidiLearning = false;
+      }
+    }
+    if (typeof incoming.isLearning === "boolean") {
+      isMidiLearning = incoming.isLearning;
+    }
+  }
+
+  function renderSetupView() {
+    renderSetupHardwareCard();
+    renderSetupPluginsCard();
+    renderSetupRigsCard();
+    renderSetupLearnCard();
+  }
+
+  function renderSetupHardwareCard() {
+    if (!dom.setupAudioList || !dom.setupMidiList) return;
+
+    if (dom.setupAudioSpecs) {
+      const sr = Number(currentSetup.sampleRate || 48000);
+      const bs = Number(currentSetup.blockSize || 128);
+      const khz = (sr / 1000).toFixed(sr % 1000 === 0 ? 0 : 1);
+      dom.setupAudioSpecs.textContent = `${khz} kHz / ${bs} smp`;
+    }
+
+    dom.setupAudioList.innerHTML = "";
+    const audioDevs = currentSetup.audioDevices || [];
+    if (audioDevs.length === 0) {
+      dom.setupAudioList.innerHTML = '<div class="setup-empty-row">No audio devices reported</div>';
+    } else {
+      for (const dev of audioDevs) {
+        const row = document.createElement("div");
+        row.className = "setup-row" + (dev.isActive ? " is-active" : "");
+
+        const main = document.createElement("div");
+        main.className = "setup-row-main";
+
+        const dot = document.createElement("span");
+        dot.className = "setup-status-dot " + (dev.isActive ? "is-ok" : "");
+
+        const text = document.createElement("div");
+        text.className = "setup-row-text";
+
+        const title = document.createElement("div");
+        title.className = "setup-row-title";
+        title.textContent = dev.name || "Unknown Device";
+
+        const sub = document.createElement("div");
+        sub.className = "setup-row-sub";
+        sub.textContent = `${dev.typeName || "CoreAudio"} | ${dev.inputChannels || 0} IN / ${dev.outputChannels || 0} OUT`;
+
+        text.appendChild(title);
+        text.appendChild(sub);
+        main.appendChild(dot);
+        main.appendChild(text);
+        row.appendChild(main);
+
+        if (dev.isActive) {
+          const badge = document.createElement("span");
+          badge.className = "setup-pill is-open";
+          badge.textContent = "ACTIVE";
+          row.appendChild(badge);
+        }
+        dom.setupAudioList.appendChild(row);
+      }
+    }
+
+    dom.setupMidiList.innerHTML = "";
+    const midiIn = (currentSetup.midiInputs || []).map((p) => ({ ...p, dir: "IN" }));
+    const midiOut = (currentSetup.midiOutputs || []).map((p) => ({ ...p, dir: "OUT" }));
+    const midiAll = [...midiIn, ...midiOut];
+    if (midiAll.length === 0) {
+      dom.setupMidiList.innerHTML = '<div class="setup-empty-row">No MIDI ports detected</div>';
+    } else {
+      for (const p of midiAll) {
+        const row = document.createElement("div");
+        row.className = "setup-row" + (p.isOpen ? " is-active" : "");
+
+        const main = document.createElement("div");
+        main.className = "setup-row-main";
+
+        const dot = document.createElement("span");
+        dot.className = "setup-status-dot " + (p.isOpen ? "is-ok" : "is-avail");
+
+        const text = document.createElement("div");
+        text.className = "setup-row-text";
+
+        const title = document.createElement("div");
+        title.className = "setup-row-title";
+        title.textContent = p.name || "MIDI Port";
+
+        const subParts = [p.dir];
+        if (p.isDawPort) subParts.push("DAW");
+        if (p.matchedProfileId) subParts.push(p.matchedProfileId);
+        const sub = document.createElement("div");
+        sub.className = "setup-row-sub";
+        sub.textContent = subParts.join(" | ");
+
+        text.appendChild(title);
+        text.appendChild(sub);
+        main.appendChild(dot);
+        main.appendChild(text);
+        row.appendChild(main);
+
+        const pill = document.createElement("span");
+        pill.className = "setup-pill " + (p.isOpen ? "is-open" : "");
+        pill.textContent = p.isOpen ? "Open" : "Available";
+        row.appendChild(pill);
+
+        dom.setupMidiList.appendChild(row);
+      }
+    }
+
+    if (dom.setupProfileSelect) {
+      const pref = currentSetup.profilePreference || "auto";
+      if (Array.isArray(currentSetup.availableProfiles) && currentSetup.availableProfiles.length > 0) {
+        const existingValues = Array.from(dom.setupProfileSelect.options).map((o) => o.value).join(",");
+        const nextValues = currentSetup.availableProfiles.map((p) => p.id).join(",");
+        if (existingValues !== nextValues && document.activeElement !== dom.setupProfileSelect) {
+          dom.setupProfileSelect.innerHTML = "";
+          for (const prof of currentSetup.availableProfiles) {
+            const opt = document.createElement("option");
+            opt.value = prof.id;
+            opt.textContent = prof.displayName || prof.id;
+            dom.setupProfileSelect.appendChild(opt);
+          }
+        }
+      }
+      if (document.activeElement !== dom.setupProfileSelect) {
+        dom.setupProfileSelect.value = pref;
+      }
+    }
+  }
+
+  function renderSetupPluginsCard() {
+    if (!dom.setupDefaultFolders || !dom.setupCustomFolders) return;
+
+    if (dom.setupAuCount) dom.setupAuCount.textContent = `AU: ${currentSetup.auPluginCount || 0}`;
+    if (dom.setupVst3Count) dom.setupVst3Count.textContent = `VST3: ${currentSetup.vst3PluginCount || 0}`;
+
+    dom.setupDefaultFolders.innerHTML = "";
+    const defaults = currentSetup.defaultPluginFolders || [];
+    if (defaults.length === 0) {
+      dom.setupDefaultFolders.innerHTML = '<div class="setup-empty-row">No default folders</div>';
+    } else {
+      for (const path of defaults) {
+        const row = document.createElement("div");
+        row.className = "setup-row is-readonly";
+        const main = document.createElement("div");
+        main.className = "setup-row-main";
+        const title = document.createElement("div");
+        title.className = "setup-row-title";
+        title.textContent = path;
+        main.appendChild(title);
+        const pill = document.createElement("span");
+        pill.className = "setup-pill";
+        pill.textContent = "SYSTEM";
+        row.appendChild(main);
+        row.appendChild(pill);
+        dom.setupDefaultFolders.appendChild(row);
+      }
+    }
+
+    dom.setupCustomFolders.innerHTML = "";
+    const customList = [
+      ...(currentSetup.customVst3Folders || []).map((p) => ({ format: "VST3", path: p })),
+      ...(currentSetup.customAuFolders || []).map((p) => ({ format: "AU", path: p }))
+    ];
+    if (customList.length === 0) {
+      dom.setupCustomFolders.innerHTML = '<div class="setup-empty-row">No custom folders added</div>';
+    } else {
+      for (const item of customList) {
+        const row = document.createElement("div");
+        row.className = "setup-row";
+
+        const main = document.createElement("div");
+        main.className = "setup-row-main";
+
+        const pill = document.createElement("span");
+        pill.className = "setup-pill " + (item.format === "AU" ? "au" : "vst3");
+        pill.textContent = item.format;
+
+        const title = document.createElement("div");
+        title.className = "setup-row-title";
+        title.textContent = item.path;
+
+        main.appendChild(pill);
+        main.appendChild(title);
+
+        const removeBtn = document.createElement("button");
+        removeBtn.type = "button";
+        removeBtn.className = "setup-btn sm danger-ghost";
+        removeBtn.textContent = "Remove";
+        removeBtn.addEventListener("click", () => {
+          if (!hasJuceBackend()) {
+            if (item.format === "AU") {
+              currentSetup.customAuFolders = currentSetup.customAuFolders.filter((x) => x !== item.path);
+            } else {
+              currentSetup.customVst3Folders = currentSetup.customVst3Folders.filter((x) => x !== item.path);
+            }
+            renderSetupPluginsCard();
+          }
+          sendAction("removePluginFolder", { format: item.format, path: item.path });
+        });
+
+        row.appendChild(main);
+        row.appendChild(removeBtn);
+        dom.setupCustomFolders.appendChild(row);
+      }
+    }
+  }
+
+  function renderSetupRigsCard() {
+    if (!dom.setupRigList) return;
+    const banks = currentSetup.rigBanks || currentState.rigBanks || [];
+    const activeId = currentSetup.activeRigId || currentState.activeRigId || "default_rig";
+    const activeRig = banks.find((r) => r.id === activeId);
+
+    if (dom.setupActiveRigBadge) {
+      dom.setupActiveRigBadge.textContent = activeRig ? activeRig.rigName : (currentState.rigName || "Default Rig");
+    }
+
+    dom.setupRigList.innerHTML = "";
+    if (banks.length === 0) {
+      dom.setupRigList.innerHTML = '<div class="setup-empty-row">No saved rig banks</div>';
+      return;
+    }
+
+    for (const r of banks) {
+      const isCurrent = r.id === activeId;
+      const isDef = Boolean(r.isDefault || r.id === "default_rig");
+      const row = document.createElement("div");
+      row.className = "setup-row" + (isCurrent ? " is-active" : "");
+
+      const main = document.createElement("div");
+      main.className = "setup-row-main";
+
+      const bankPill = document.createElement("span");
+      bankPill.className = "setup-pill bank";
+      bankPill.textContent = "#" + String(r.bankNumber || 1).padStart(2, "0");
+
+      const text = document.createElement("div");
+      text.className = "setup-row-text";
+
+      const title = document.createElement("div");
+      title.className = "setup-row-title";
+      title.textContent = r.rigName || r.id;
+
+      const sub = document.createElement("div");
+      sub.className = "setup-row-sub";
+      sub.textContent = `${Math.round(r.bpm || 110)} BPM` + (isDef ? " | Default" : "");
+
+      text.appendChild(title);
+      text.appendChild(sub);
+      main.appendChild(bankPill);
+      main.appendChild(text);
+
+      const actions = document.createElement("div");
+      actions.className = "setup-row-actions";
+
+      const loadBtn = document.createElement("button");
+      loadBtn.type = "button";
+      loadBtn.className = "setup-btn sm " + (isCurrent ? "primary" : "secondary");
+      loadBtn.textContent = isCurrent ? "Loaded" : "Load";
+      loadBtn.addEventListener("click", () => {
+        if (!hasJuceBackend()) {
+          currentSetup.activeRigId = r.id;
+          currentState.activeRigId = r.id;
+          currentState.rigName = r.rigName;
+          renderRigBankBar();
+          renderSetupRigsCard();
+        }
+        sendAction("switchRig", { rigId: r.id });
+      });
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "setup-btn sm danger-ghost";
+      delBtn.textContent = "Delete";
+      delBtn.disabled = isDef;
+      delBtn.addEventListener("click", () => {
+        if (isDef) return;
+        if (!hasJuceBackend()) {
+          currentSetup.rigBanks = currentSetup.rigBanks.filter((x) => x.id !== r.id);
+          currentState.rigBanks = currentSetup.rigBanks;
+          renderRigBankBar();
+          renderSetupRigsCard();
+        }
+        sendAction("deleteRig", { rigId: r.id });
+      });
+
+      actions.appendChild(loadBtn);
+      actions.appendChild(delBtn);
+      row.appendChild(main);
+      row.appendChild(actions);
+      dom.setupRigList.appendChild(row);
+    }
+  }
+
+  function renderSetupLearnStatus() {
+    if (dom.setupLearnStatus) {
+      dom.setupLearnStatus.textContent = isMidiLearning ? "Listening for MIDI..." : "Ready";
+      dom.setupLearnStatus.classList.toggle("is-learning", isMidiLearning);
+    }
+    if (dom.setupLearnBtn) {
+      dom.setupLearnBtn.textContent = isMidiLearning ? "Waiting..." : "Learn";
+    }
+    if (dom.setupLearnCancelBtn) {
+      dom.setupLearnCancelBtn.hidden = !isMidiLearning;
+    }
+  }
+
+  function formatMidiLearnTarget(binding) {
+    const act = binding.targetAction;
+    const idx = Number(binding.targetIndex || 0);
+    const label = MIDI_ACTION_LABELS[act] || String(binding.action || ("Action " + act));
+    if (act === 0 || act === 1 || act === 2 || act === 3 || act === 4 || act === 5 || act === 6 || act === 18) {
+      return `Strip ${idx + 1} ${label.replace(/^Strip\s*/, "")}`;
+    }
+    if (act === 15 || act === 16) {
+      return `Pad ${idx + 1} ${label}`;
+    }
+    return label;
+  }
+
+  function renderSetupLearnCard() {
+    renderSetupLearnStatus();
+    if (!dom.setupLearnList) return;
+
+    const bindings = currentSetup.midiLearnBindings || [];
+    dom.setupLearnList.innerHTML = "";
+    if (bindings.length === 0) {
+      dom.setupLearnList.innerHTML = '<div class="setup-empty-row">No MIDI learn bindings configured</div>';
+      return;
+    }
+
+    bindings.forEach((b, idx) => {
+      const row = document.createElement("div");
+      row.className = "setup-row";
+
+      const main = document.createElement("div");
+      main.className = "setup-row-main";
+
+      const srcType = MIDI_SOURCE_TYPES[b.sourceType] || (b.msgType ? String(b.msgType).toUpperCase() : "CC");
+      const chText = Number(b.channel) > 0 ? `Ch ${b.channel}` : "Omni";
+      const srcPill = document.createElement("span");
+      srcPill.className = "setup-pill au";
+      srcPill.textContent = srcType === "PitchBend" ? `${chText} PB` : `${chText} ${srcType} ${b.data1 ?? 0}`;
+
+      const title = document.createElement("div");
+      title.className = "setup-row-title";
+      title.textContent = "-> " + formatMidiLearnTarget(b);
+
+      main.appendChild(srcPill);
+      main.appendChild(title);
+
+      const removeBtn = document.createElement("button");
+      removeBtn.type = "button";
+      removeBtn.className = "setup-btn sm danger-ghost";
+      removeBtn.textContent = "Remove";
+      removeBtn.addEventListener("click", () => {
+        if (!hasJuceBackend()) {
+          currentSetup.midiLearnBindings.splice(idx, 1);
+          renderSetupLearnCard();
+        }
+        sendAction("removeMidiLearn", { index: idx });
+      });
+
+      row.appendChild(main);
+      row.appendChild(removeBtn);
+      dom.setupLearnList.appendChild(row);
+    });
+  }
+
   window.onSectorPlugins = (payload) => {
     if (payload && Array.isArray(payload.plugins)) {
       availablePlugins = payload.plugins;
@@ -1545,13 +2335,24 @@
     }
   };
 
+  window.onSectorSetup = (setup) => {
+    mergeIncomingSetup(setup);
+    renderRigBankBar();
+    if (activeView === "setup") {
+      renderSetupView();
+    }
+  };
+
   window.onSectorState = (state) => {
     mergeIncomingState(state);
     renderAll();
+    if (activeView === "setup") {
+      renderSetupRigsCard();
+    }
     if (tweakModalState.open) {
       const els = getTweakEls();
       const currentName = getCurrentMappedPluginName(tweakModalState.stripIndex, tweakModalState.insertSlot);
-      const emptyLabel = tweakModalState.stripIndex < 6 ? "Built-in Synth (No External Plugin)" : "Dry / Bypassed (No Insert FX)";
+      const emptyLabel = getTweakEmptyLabel(tweakModalState.stripIndex, tweakModalState.insertSlot);
       if (els.currentPlugin && els.currentPlugin.textContent !== (currentName || emptyLabel)) {
         renderTweakModalContent();
       }
@@ -1565,6 +2366,9 @@
     window.__JUCE__.backend.addEventListener("sectorPlugins", (payload) => {
       window.onSectorPlugins(payload);
     });
+    window.__JUCE__.backend.addEventListener("sectorSetup", (setup) => {
+      window.onSectorSetup(setup);
+    });
   }
 
   document.addEventListener("DOMContentLoaded", () => {
@@ -1575,7 +2379,9 @@
     bindHeaderAndPanelControls();
     bindTweakModalControls();
     renderAll();
+    renderSetupView();
     sendAction("requestInit");
     sendAction("requestPlugins");
+    sendAction("requestSetup");
   });
 })();

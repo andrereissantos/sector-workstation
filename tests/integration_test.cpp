@@ -1,11 +1,14 @@
 // Headless integration tests for Sector Workstation M1 MIDI abstraction,
 // controller profiles, MIDI Learn engine, and SPSC-isolated MidiControllerManager.
 
+#include "AppSettings.h"
 #include "KeyLabBridge.h"
 #include "MidiControllerManager.h"
 #include "MidiControllerProfile.h"
 #include "MidiLearnMap.h"
 #include "MidiLogic.h"
+#include "RigBankManager.h"
+#include "RigConfig.h"
 #include "Types.h"
 
 #include <juce_events/juce_events.h>
@@ -671,6 +674,67 @@ void runMidiControllerManagerAndBridgeTests(int& failures) {
     }
 }
 
+void runMultiRigAndSettingsTests(int& failures) {
+    const juce::File tempDir = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                                   .getChildFile("sector_m2_test_" + juce::String(juce::Time::currentTimeMillis()));
+    tempDir.createDirectory();
+
+    // 1. AppSettings custom AU/VST3 folders + MIDI Learn JSON persistence
+    {
+        config::AppSettings s;
+        const bool added1 = config::addCustomPluginFolder(s.customVst3Folders, "/Users/test/CustomVST3/");
+        const bool addedDup = config::addCustomPluginFolder(s.customVst3Folders, "/Users/test/CustomVST3");
+        const bool addedAu = config::addCustomPluginFolder(s.customAuFolders, "/Users/test/CustomAU");
+        s.midiProfilePreference = "keylab_minilab";
+        s.activeRigId = "song_one";
+        s.midiLearnBindings.push_back(MidiLearnBinding{MidiLearnSourceType::CC, 1, 74, ControlCommandType::SetMasterGain, 0, false});
+
+        const juce::File settingsFile = tempDir.getChildFile("settings.json");
+        config::AppSettings loaded;
+        const bool saved = config::saveAppSettingsToFile(s, settingsFile);
+        const bool readBack = config::loadAppSettingsFromFile(settingsFile, loaded);
+        const bool removed = config::removeCustomPluginFolder(loaded.customVst3Folders, "/Users/test/CustomVST3");
+
+        reportCheck("AppSettings custom folders & MIDI Learn JSON round-trip",
+                    added1 && !addedDup && addedAu && saved && readBack &&
+                        loaded.customAuFolders.size() == 1 &&
+                        loaded.midiProfilePreference == "keylab_minilab" &&
+                        loaded.midiLearnBindings.size() == 1 &&
+                        removed && loaded.customVst3Folders.empty(),
+                    failures);
+    }
+
+    // 2. RigBankManager multi-rig save, load, bank stepping, and delete protection
+    {
+        config::RigBankManager mgr(tempDir);
+        auto defRig = config::createDefaultRig();
+        defRig.strips[0].insertPlugins[0] = "Rev PLATE-140";
+        mgr.saveRig("default_rig", defRig);
+
+        auto song2 = defRig;
+        song2.bpm = 132.0;
+        const std::string song2Id = mgr.createRig("Encore Song", song2);
+
+        const auto rigs = mgr.listRigs();
+        const std::string nextFromDef = mgr.getAdjacentRigId("default_rig", 1);
+        const std::string prevFromDef = mgr.getAdjacentRigId("default_rig", -1);
+
+        RigStateConfig loadedSong2;
+        const bool loadedOk = mgr.loadRig(song2Id, loadedSong2);
+        const bool delDefaultBlocked = !mgr.deleteRig("default_rig");
+        const bool delSong2Ok = mgr.deleteRig(song2Id);
+
+        reportCheck("RigBankManager multi-rig create, bank-step, instrument insert persistence & delete",
+                    rigs.size() == 2 && nextFromDef == song2Id && prevFromDef == song2Id &&
+                        loadedOk && approxEqual(static_cast<float>(loadedSong2.bpm), 132.0f) &&
+                        loadedSong2.strips[0].insertPlugins[0] == "Rev PLATE-140" &&
+                        delDefaultBlocked && delSong2Ok,
+                    failures);
+    }
+
+    tempDir.deleteRecursively();
+}
+
 } // namespace
 
 int main() {
@@ -681,6 +745,7 @@ int main() {
     runKeyLabMiniLabProfileTests(failures);
     runGenericMidiAndLearnTests(failures);
     runMidiControllerManagerAndBridgeTests(failures);
+    runMultiRigAndSettingsTests(failures);
 
     std::cout << "Total failures: " << failures << '\n';
     return failures == 0 ? 0 : 1;

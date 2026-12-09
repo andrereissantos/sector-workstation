@@ -49,6 +49,8 @@ target_sources(SectorWorkstation
         src/midi/KeyLabBridge.cpp
         src/looper/LooperEngine.cpp
         src/config/RigConfig.cpp
+        src/config/AppSettings.cpp
+        src/config/RigBankManager.cpp
         src/ui/WebUiBridge.cpp
 )
 
@@ -116,6 +118,9 @@ target_sources(SectorIntegrationTest
         src/midi/MidiLearnMap.cpp
         src/midi/MidiControllerManager.cpp
         src/midi/KeyLabBridge.cpp
+        src/config/RigConfig.cpp
+        src/config/AppSettings.cpp
+        src/config/RigBankManager.cpp
 )
 
 target_include_directories(SectorIntegrationTest

@@ -1,9 +1,11 @@
 #pragma once
 
+#include "AppSettings.h"
 #include "KeyLabBridge.h"
 #include "LockFreeFifo.h"
 #include "LooperEngine.h"
 #include "MidiLogic.h"
+#include "RigBankManager.h"
 #include "RigConfig.h"
 #include "Types.h"
 
@@ -22,6 +24,14 @@ struct DiscoveredPlugin {
     std::string name;
     std::string format;   // "AU" or "VST3"
     std::string filePath; // Full path to .component or .vst3 bundle
+};
+
+struct AudioDeviceInventoryItem {
+    std::string name;
+    std::string typeName;
+    int inputChannels = 0;
+    int outputChannels = 0;
+    bool isActive = false;
 };
 
 // Full-Duplex Audio Engine owning:
@@ -54,6 +64,29 @@ public:
     bool saveCurrentRigToDisk();
     looper::StemExportResult exportRecordedStems();
     void triggerPanic();
+
+    // Multi-Rig / Song Bank switching (message thread)
+    std::vector<config::RigBankEntry> listRigs() const;
+    std::string getActiveRigId() const { return appSettings_.activeRigId; }
+    bool switchToRig(const std::string& rigId);
+    bool switchRigByStep(int delta);
+    std::string saveRigAs(const std::string& displayName);
+    bool deleteRig(const std::string& rigId);
+
+    // Setup: Plugin Folders, Hardware Inventory & MIDI Profiles / Learn (message thread)
+    bool addCustomPluginFolder(const std::string& format, const std::string& folderPath);
+    bool removeCustomPluginFolder(const std::string& format, const std::string& folderPath);
+    void rescanPlugins();
+    const config::AppSettings& getAppSettings() const noexcept { return appSettings_; }
+    std::vector<AudioDeviceInventoryItem> getAudioDeviceInventory() const;
+    midi::DeviceInventory getMidiDeviceInventory() const;
+    void setMidiProfilePreference(const std::string& profileIdOrAuto);
+    void refreshMidiDevices();
+    void startMidiLearn(ControlCommandType action, int targetIndex);
+    void cancelMidiLearn();
+    bool removeMidiLearnBinding(int index);
+    void clearMidiLearnBindings();
+    void setStateChangedCallback(std::function<void()> cb) { onStateChanged_ = std::move(cb); }
 
     // Accessors for UI & diagnostics
     const EngineTelemetry& getTelemetry() const noexcept { return telemetry_; }
@@ -92,8 +125,14 @@ private:
     class PluginEditorWindow;
 
     juce::File projectRootDir_;
+    juce::File configDir_;
+    juce::File settingsFile_;
     juce::File defaultRigFile_;
     juce::File recordingsDir_;
+
+    config::AppSettings appSettings_{};
+    config::RigBankManager rigBankManager_{};
+    std::function<void()> onStateChanged_;
 
     juce::AudioDeviceManager deviceManager_;
     juce::AudioPluginFormatManager pluginFormatManager_;
@@ -107,7 +146,7 @@ private:
     juce::AudioProcessorGraph::Node::Ptr midiInputNode_;
     std::array<juce::AudioProcessorGraph::Node::Ptr, kNumStrips> stripNodes_{};
     std::array<std::unique_ptr<juce::AudioPluginInstance>, kNumInstrumentStrips> instrumentPlugins_{};
-    std::array<std::array<std::unique_ptr<juce::AudioPluginInstance>, kNumInsertSlots>, kNumAudioInputStrips> inputInsertPlugins_{};
+    std::array<std::array<std::unique_ptr<juce::AudioPluginInstance>, kNumInsertSlots>, kNumStrips> insertPlugins_{};
     std::array<std::unique_ptr<PluginEditorWindow>, kNumStrips> pluginEditorWindows_{};
 
     // Pre-allocated audio callback scratch buffers (sized in audioDeviceAboutToStart, NEVER in callback)

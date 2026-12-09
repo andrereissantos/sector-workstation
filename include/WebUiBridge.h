@@ -21,9 +21,11 @@ public:
 
 private:
     void timerCallback() override;
+    void emitSetupAndState();
     juce::var buildTelemetryJsonObject() const;
     juce::var buildInitialConfigJsonObject() const;
     juce::var buildAvailablePluginsJsonObject() const;
+    juce::var buildSetupJsonObject() const;
 
     audio::AudioEngine& engine_;
     std::unique_ptr<juce::WebBrowserComponent> webView_;

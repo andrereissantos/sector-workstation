@@ -76,8 +76,72 @@ MainComponent::MainComponent(audio::AudioEngine& engine)
             if (action == "requestInit") {
                 webView_->emitEventIfBrowserIsVisible("sectorState", buildTelemetryJsonObject());
                 webView_->emitEventIfBrowserIsVisible("sectorPlugins", buildAvailablePluginsJsonObject());
+                webView_->emitEventIfBrowserIsVisible("sectorSetup", buildSetupJsonObject());
             } else if (action == "requestPlugins") {
                 webView_->emitEventIfBrowserIsVisible("sectorPlugins", buildAvailablePluginsJsonObject());
+            } else if (action == "requestSetup") {
+                webView_->emitEventIfBrowserIsVisible("sectorSetup", buildSetupJsonObject());
+            } else if (action == "switchRig") {
+                const auto rigId = payload.getProperty("rigId", "").toString().toStdString();
+                if (engine_.switchToRig(rigId)) {
+                    emitSetupAndState();
+                }
+            } else if (action == "stepRig") {
+                const int delta = static_cast<int>(payload.getProperty("delta", 1));
+                if (engine_.switchRigByStep(delta)) {
+                    emitSetupAndState();
+                }
+            } else if (action == "saveRigAs") {
+                const auto name = payload.getProperty("name", "").toString().trim().toStdString();
+                if (!name.empty()) {
+                    engine_.saveRigAs(name);
+                    emitSetupAndState();
+                }
+            } else if (action == "deleteRig") {
+                const auto rigId = payload.getProperty("rigId", "").toString().toStdString();
+                if (engine_.deleteRig(rigId)) {
+                    emitSetupAndState();
+                }
+            } else if (action == "addPluginFolder") {
+                const auto fmt = payload.getProperty("format", "VST3").toString().toStdString();
+                const auto path = payload.getProperty("path", "").toString().toStdString();
+                if (engine_.addCustomPluginFolder(fmt, path)) {
+                    webView_->emitEventIfBrowserIsVisible("sectorPlugins", buildAvailablePluginsJsonObject());
+                    webView_->emitEventIfBrowserIsVisible("sectorSetup", buildSetupJsonObject());
+                }
+            } else if (action == "removePluginFolder") {
+                const auto fmt = payload.getProperty("format", "VST3").toString().toStdString();
+                const auto path = payload.getProperty("path", "").toString().toStdString();
+                if (engine_.removeCustomPluginFolder(fmt, path)) {
+                    webView_->emitEventIfBrowserIsVisible("sectorPlugins", buildAvailablePluginsJsonObject());
+                    webView_->emitEventIfBrowserIsVisible("sectorSetup", buildSetupJsonObject());
+                }
+            } else if (action == "rescanPlugins") {
+                engine_.rescanPlugins();
+                webView_->emitEventIfBrowserIsVisible("sectorPlugins", buildAvailablePluginsJsonObject());
+                webView_->emitEventIfBrowserIsVisible("sectorSetup", buildSetupJsonObject());
+            } else if (action == "setMidiProfile") {
+                const auto prof = payload.getProperty("profileId", "auto").toString().toStdString();
+                engine_.setMidiProfilePreference(prof);
+                emitSetupAndState();
+            } else if (action == "refreshMidiDevices") {
+                engine_.refreshMidiDevices();
+                emitSetupAndState();
+            } else if (action == "startMidiLearn") {
+                const int actInt = static_cast<int>(payload.getProperty("targetAction", 0));
+                const int targetIdx = static_cast<int>(payload.getProperty("targetIndex", 0));
+                engine_.startMidiLearn(static_cast<ControlCommandType>(actInt), targetIdx);
+                webView_->emitEventIfBrowserIsVisible("sectorSetup", buildSetupJsonObject());
+            } else if (action == "cancelMidiLearn") {
+                engine_.cancelMidiLearn();
+                webView_->emitEventIfBrowserIsVisible("sectorSetup", buildSetupJsonObject());
+            } else if (action == "removeMidiLearn") {
+                const int idx = static_cast<int>(payload.getProperty("index", -1));
+                engine_.removeMidiLearnBinding(idx);
+                webView_->emitEventIfBrowserIsVisible("sectorSetup", buildSetupJsonObject());
+            } else if (action == "clearMidiLearn") {
+                engine_.clearMidiLearnBindings();
+                webView_->emitEventIfBrowserIsVisible("sectorSetup", buildSetupJsonObject());
             } else if (action == "assignStripPlugin") {
                 const int strip = static_cast<int>(payload.getProperty("strip", 0));
                 const int slot = static_cast<int>(payload.getProperty("insertSlot", -1));
@@ -257,12 +321,27 @@ MainComponent::MainComponent(audio::AudioEngine& engine)
     addAndMakeVisible(*webView_);
     webView_->goToURL(juce::WebBrowserComponent::getResourceProviderRoot());
 
+    engine_.setStateChangedCallback([this]() {
+        juce::MessageManager::callAsync([this]() {
+            if (webView_ != nullptr) {
+                emitSetupAndState();
+            }
+        });
+    });
+
     startTimerHz(30);
 }
 
 MainComponent::~MainComponent() {
+    engine_.setStateChangedCallback(nullptr);
     stopTimer();
     webView_.reset();
+}
+
+void MainComponent::emitSetupAndState() {
+    if (webView_ == nullptr) return;
+    webView_->emitEventIfBrowserIsVisible("sectorState", buildTelemetryJsonObject());
+    webView_->emitEventIfBrowserIsVisible("sectorSetup", buildSetupJsonObject());
 }
 
 void MainComponent::resized() {
@@ -288,7 +367,20 @@ juce::var MainComponent::buildTelemetryJsonObject() const {
 
     auto* root = new juce::DynamicObject();
     root->setProperty("rigName", juce::String(cfg.rigName));
+    root->setProperty("activeRigId", juce::String(engine_.getActiveRigId()));
     root->setProperty("audioDevice", juce::String(engine_.getActiveAudioDeviceName()));
+
+    juce::Array<juce::var> rigListArr;
+    for (const auto& r : engine_.listRigs()) {
+        auto* rObj = new juce::DynamicObject();
+        rObj->setProperty("id", juce::String(r.id));
+        rObj->setProperty("rigName", juce::String(r.rigName));
+        rObj->setProperty("bpm", r.bpm);
+        rObj->setProperty("bankNumber", r.bankNumber);
+        rObj->setProperty("isDefault", r.isDefault);
+        rigListArr.add(juce::var(rObj));
+    }
+    root->setProperty("rigBanks", rigListArr);
     root->setProperty("midiPort", juce::String(engine_.getKeyLabMidiStatus()));
     root->setProperty("dawPort", juce::String(engine_.getKeyLabDawStatus()));
     root->setProperty("lcdLine1", juce::String(engine_.getLastLcdLine1()));
@@ -381,6 +473,119 @@ juce::var MainComponent::buildAvailablePluginsJsonObject() const {
         list.add(juce::var(item));
     }
     root->setProperty("plugins", list);
+    return juce::var(root);
+}
+
+juce::var MainComponent::buildSetupJsonObject() const {
+    auto* root = new juce::DynamicObject();
+    const auto& settings = engine_.getAppSettings();
+    const auto midiInv = engine_.getMidiDeviceInventory();
+
+    // Audio Devices
+    juce::Array<juce::var> audioArr;
+    for (const auto& dev : engine_.getAudioDeviceInventory()) {
+        auto* dObj = new juce::DynamicObject();
+        dObj->setProperty("name", juce::String(dev.name));
+        dObj->setProperty("typeName", juce::String(dev.typeName));
+        dObj->setProperty("inputChannels", dev.inputChannels);
+        dObj->setProperty("outputChannels", dev.outputChannels);
+        dObj->setProperty("isActive", dev.isActive);
+        audioArr.add(juce::var(dObj));
+    }
+    root->setProperty("audioDevices", audioArr);
+    root->setProperty("sampleRate", engine_.getTelemetry().sampleRate.load(std::memory_order_relaxed));
+    root->setProperty("blockSize", engine_.getTelemetry().blockSize.load(std::memory_order_relaxed));
+
+    // MIDI Inputs, Outputs & Controller Profiles
+    juce::Array<juce::var> midiInArr;
+    for (const auto& p : midiInv.midiInputs) {
+        auto* pObj = new juce::DynamicObject();
+        pObj->setProperty("name", juce::String(p.name));
+        pObj->setProperty("isOpen", p.isOpen);
+        pObj->setProperty("isDawPort", p.isDawPort);
+        pObj->setProperty("matchedProfileId", juce::String(p.matchedProfileId));
+        midiInArr.add(juce::var(pObj));
+    }
+    root->setProperty("midiInputs", midiInArr);
+
+    juce::Array<juce::var> midiOutArr;
+    for (const auto& p : midiInv.midiOutputs) {
+        auto* pObj = new juce::DynamicObject();
+        pObj->setProperty("name", juce::String(p.name));
+        pObj->setProperty("isOpen", p.isOpen);
+        pObj->setProperty("isDawPort", p.isDawPort);
+        midiOutArr.add(juce::var(pObj));
+    }
+    root->setProperty("midiOutputs", midiOutArr);
+
+    root->setProperty("activeProfileId", juce::String(midiInv.activeProfileId));
+    root->setProperty("activeProfileDisplayName", juce::String(midiInv.activeProfileDisplayName));
+    root->setProperty("profilePreference", juce::String(midiInv.profilePreference));
+
+    juce::Array<juce::var> profilesArr;
+    for (const auto& prof : midiInv.availableProfiles) {
+        auto* profObj = new juce::DynamicObject();
+        profObj->setProperty("id", juce::String(prof.id));
+        profObj->setProperty("displayName", juce::String(prof.displayName));
+        profilesArr.add(juce::var(profObj));
+    }
+    root->setProperty("availableProfiles", profilesArr);
+
+    // Plugin Folders (Default + Editable Custom AU/VST3)
+    const juce::File homeDir = juce::File::getSpecialLocation(juce::File::userHomeDirectory);
+    juce::Array<juce::var> defaultFolders;
+    defaultFolders.add("/Library/Audio/Plug-Ins/Components (AU)");
+    defaultFolders.add(homeDir.getChildFile("Library/Audio/Plug-Ins/Components").getFullPathName() + " (AU)");
+    defaultFolders.add("/Library/Audio/Plug-Ins/VST3 (VST3)");
+    defaultFolders.add(homeDir.getChildFile("Library/Audio/Plug-Ins/VST3").getFullPathName() + " (VST3)");
+    root->setProperty("defaultPluginFolders", defaultFolders);
+
+    juce::Array<juce::var> customAu;
+    for (const auto& f : settings.customAuFolders) customAu.add(juce::String(f));
+    root->setProperty("customAuFolders", customAu);
+
+    juce::Array<juce::var> customVst3;
+    for (const auto& f : settings.customVst3Folders) customVst3.add(juce::String(f));
+    root->setProperty("customVst3Folders", customVst3);
+
+    int auCount = 0;
+    int vst3Count = 0;
+    for (const auto& p : engine_.getDiscoveredPlugins()) {
+        if (p.format == "AU") ++auCount;
+        else if (p.format == "VST3") ++vst3Count;
+    }
+    root->setProperty("auPluginCount", auCount);
+    root->setProperty("vst3PluginCount", vst3Count);
+
+    // Rig Banks
+    root->setProperty("activeRigId", juce::String(engine_.getActiveRigId()));
+    juce::Array<juce::var> rigsArr;
+    for (const auto& r : engine_.listRigs()) {
+        auto* rObj = new juce::DynamicObject();
+        rObj->setProperty("id", juce::String(r.id));
+        rObj->setProperty("rigName", juce::String(r.rigName));
+        rObj->setProperty("bpm", r.bpm);
+        rObj->setProperty("bankNumber", r.bankNumber);
+        rObj->setProperty("filePath", juce::String(r.filePath));
+        rObj->setProperty("isDefault", r.isDefault);
+        rigsArr.add(juce::var(rObj));
+    }
+    root->setProperty("rigBanks", rigsArr);
+
+    // MIDI Learn Bindings
+    juce::Array<juce::var> learnArr;
+    for (const auto& b : settings.midiLearnBindings) {
+        auto* bObj = new juce::DynamicObject();
+        bObj->setProperty("sourceType", static_cast<int>(b.sourceType));
+        bObj->setProperty("channel", b.channel);
+        bObj->setProperty("data1", b.data1);
+        bObj->setProperty("targetAction", static_cast<int>(b.targetAction));
+        bObj->setProperty("targetIndex", b.targetIndex);
+        bObj->setProperty("relativeMode", b.relativeMode);
+        learnArr.add(juce::var(bObj));
+    }
+    root->setProperty("midiLearnBindings", learnArr);
+
     return juce::var(root);
 }
 

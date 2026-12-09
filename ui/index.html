@@ -95,13 +95,18 @@
             </button>
           </div>
 
+          <div class="view-switcher" role="tablist" aria-label="Workspace View">
+            <button id="tab-perform" class="view-tab is-active" type="button" role="tab" aria-selected="true" data-view="perform">PERFORM</button>
+            <button id="tab-setup" class="view-tab" type="button" role="tab" aria-selected="false" data-view="setup">SETUP</button>
+          </div>
+
           <button id="btn-panic" class="btn-panic" type="button" title="All Notes Off and Stop">
             <span>STOP / PANIC</span>
           </button>
         </div>
       </div>
 
-      <!-- Row 2: Quick-Scene Presets + Tempo & Metronome Cluster -->
+      <!-- Row 2: Quick-Scene Presets + Rig Bank Switcher + Tempo & Metronome Cluster -->
       <div class="header-row header-row-bottom">
         <div class="header-scenes-wrap">
           <span class="scenes-kicker">SCENES</span>
@@ -123,6 +128,13 @@
               <span>Guitar &amp; Vocal Jam</span>
             </button>
           </div>
+        </div>
+
+        <div class="rig-bank-bar" aria-label="Rig and Song Bank Switcher">
+          <button id="btn-rig-prev" class="btn-rig-step" type="button" title="Previous Rig (KeyLab Left Arrow)">&#9664;</button>
+          <select id="rig-bank-select" class="rig-bank-select" title="Switch Live Rig / Song Bank" aria-label="Switch Live Rig or Song Bank"></select>
+          <button id="btn-rig-next" class="btn-rig-step" type="button" title="Next Rig (KeyLab Right Arrow)">&#9654;</button>
+          <button id="btn-rig-save-as" class="btn-rig-new" type="button" title="Save Current Rig As New Song Bank">+ NEW</button>
         </div>
 
         <div class="header-tempo-group">
@@ -156,8 +168,10 @@
       </div>
     </header>
 
-    <!-- MIDDLE MAIN WORKSPACE -->
-    <main class="workspace-grid">
+    <!-- PERFORM VIEW (DEFAULT LIVE WORKSPACE) -->
+    <div id="perform-view" class="perform-view">
+      <!-- MIDDLE MAIN WORKSPACE -->
+      <main class="workspace-grid">
       <!-- LEFT: 8 OVERSIZED COLOR-CODED SOUND TILES (4x2) -->
       <section class="strips-section" aria-label="Instrument Strips">
         <div id="strips-grid" class="strips-grid"></div>
@@ -238,6 +252,146 @@
         <div id="piano-keys" class="piano-keys" role="application" aria-label="88-Key Piano"></div>
       </div>
     </footer>
+    </div>
+
+    <!-- SETUP VIEW (2x2 CARBON-FIBER + LIQUID GLASS MATRIX) -->
+    <section id="setup-view" class="setup-view" hidden aria-label="Workstation Setup">
+      <div class="setup-grid">
+        <!-- Card 1: Audio & MIDI Hardware Matrix -->
+        <article class="setup-card" id="setup-card-hardware">
+          <header class="setup-card-header">
+            <div class="setup-card-title-wrap">
+              <span class="setup-card-kicker">HARDWARE</span>
+              <h2 class="setup-card-title">Audio &amp; MIDI Hardware Matrix</h2>
+            </div>
+            <span id="setup-audio-specs" class="setup-badge">48 kHz / 128 smp</span>
+          </header>
+
+          <div class="setup-card-body setup-hardware-body">
+            <div class="setup-subblock">
+              <div class="setup-subblock-label">Audio Interfaces</div>
+              <div id="setup-audio-list" class="setup-list"></div>
+            </div>
+            <div class="setup-subblock">
+              <div class="setup-subblock-label">MIDI Inputs &amp; Outputs</div>
+              <div id="setup-midi-list" class="setup-list"></div>
+            </div>
+          </div>
+
+          <footer class="setup-card-footer">
+            <label class="setup-inline-label" for="setup-profile-select">Controller</label>
+            <select id="setup-profile-select" class="setup-select" aria-label="MIDI Controller Profile">
+              <option value="auto">Auto-Detect</option>
+              <option value="keylab_88_mk2">KeyLab 88 MkII</option>
+              <option value="keylab_minilab">KeyLab / MiniLab</option>
+              <option value="generic">Generic MIDI</option>
+            </select>
+            <button id="setup-refresh-hw-btn" class="setup-btn secondary" type="button">Refresh Hardware</button>
+          </footer>
+        </article>
+
+        <!-- Card 2: VST3 & AU Plugin Folder Mappings -->
+        <article class="setup-card" id="setup-card-plugins">
+          <header class="setup-card-header">
+            <div class="setup-card-title-wrap">
+              <span class="setup-card-kicker">PLUGINS</span>
+              <h2 class="setup-card-title">VST3 &amp; AU Plugin Folder Mappings</h2>
+            </div>
+            <div class="setup-badge-group">
+              <span id="setup-au-count" class="setup-badge au">AU: 0</span>
+              <span id="setup-vst3-count" class="setup-badge vst3">VST3: 0</span>
+            </div>
+          </header>
+
+          <div class="setup-card-body">
+            <div class="setup-subblock">
+              <div class="setup-subblock-label">Default System Paths</div>
+              <div id="setup-default-folders" class="setup-list compact"></div>
+            </div>
+            <div class="setup-subblock">
+              <div class="setup-subblock-label">Custom User Folders</div>
+              <div id="setup-custom-folders" class="setup-list"></div>
+            </div>
+          </div>
+
+          <footer class="setup-card-footer setup-folder-footer">
+            <select id="setup-folder-format" class="setup-select compact" aria-label="Plugin Format">
+              <option value="VST3">VST3</option>
+              <option value="AU">AU</option>
+            </select>
+            <input id="setup-folder-input" class="setup-input" type="text" placeholder="/path/to/plugins" autocomplete="off" />
+            <button id="setup-add-folder-btn" class="setup-btn primary" type="button">Add Folder</button>
+            <button id="setup-rescan-plugins-btn" class="setup-btn secondary" type="button">Rescan Plugins</button>
+          </footer>
+        </article>
+
+        <!-- Card 3: Song Rig Banks & Setlist -->
+        <article class="setup-card" id="setup-card-rigs">
+          <header class="setup-card-header">
+            <div class="setup-card-title-wrap">
+              <span class="setup-card-kicker">SETLIST</span>
+              <h2 class="setup-card-title">Song Rig Banks &amp; Setlist</h2>
+            </div>
+            <span id="setup-active-rig-badge" class="setup-badge">Default Rig</span>
+          </header>
+
+          <div class="setup-card-body">
+            <div id="setup-rig-list" class="setup-list"></div>
+          </div>
+
+          <footer class="setup-card-footer">
+            <input id="setup-new-rig-name" class="setup-input" type="text" maxlength="48" placeholder="New song or rig name..." autocomplete="off" />
+            <button id="setup-save-rig-btn" class="setup-btn primary" type="button">Save Current As New Rig</button>
+          </footer>
+        </article>
+
+        <!-- Card 4: Generic MIDI Learn -->
+        <article class="setup-card" id="setup-card-learn">
+          <header class="setup-card-header">
+            <div class="setup-card-title-wrap">
+              <span class="setup-card-kicker">CONTROLLER</span>
+              <h2 class="setup-card-title">Generic MIDI Learn</h2>
+            </div>
+            <span id="setup-learn-status" class="setup-badge">Ready</span>
+          </header>
+
+          <div class="setup-learn-bar">
+            <select id="setup-learn-target" class="setup-select" aria-label="MIDI Learn Target">
+              <option value="7:0">Master Volume</option>
+              <option value="0:0">Strip 1 Gain</option>
+              <option value="0:1">Strip 2 Gain</option>
+              <option value="0:2">Strip 3 Gain</option>
+              <option value="0:3">Strip 4 Gain</option>
+              <option value="0:4">Strip 5 Gain</option>
+              <option value="0:5">Strip 6 Gain</option>
+              <option value="0:6">Strip 7 Gain</option>
+              <option value="0:7">Strip 8 Gain</option>
+              <option value="4:0">Strip 1 Arm</option>
+              <option value="4:1">Strip 2 Arm</option>
+              <option value="4:2">Strip 3 Arm</option>
+              <option value="4:3">Strip 4 Arm</option>
+              <option value="4:4">Strip 5 Arm</option>
+              <option value="4:5">Strip 6 Arm</option>
+              <option value="11:0">Play</option>
+              <option value="12:0">Stop</option>
+              <option value="20:0">Prev Rig</option>
+              <option value="21:0">Next Rig</option>
+            </select>
+            <button id="setup-learn-btn" class="setup-btn primary" type="button">Learn</button>
+            <button id="setup-learn-cancel-btn" class="setup-btn secondary" type="button" hidden>Cancel</button>
+          </div>
+
+          <div class="setup-card-body">
+            <div id="setup-learn-list" class="setup-list"></div>
+          </div>
+
+          <footer class="setup-card-footer setup-learn-footer">
+            <span class="setup-hint">Click Learn, then move any knob, fader, or button on your MIDI controller.</span>
+            <button id="setup-learn-clear-btn" class="setup-btn danger-ghost" type="button">Clear All</button>
+          </footer>
+        </article>
+      </div>
+    </section>
   </div>
 
   <!-- TWEAK & REMAP PLUGIN MODAL -->
@@ -257,9 +411,10 @@
         <button id="tweak-rename-btn" class="tweak-btn secondary" type="button">Rename</button>
       </div>
 
-      <div id="tweak-slot-tabs" class="tweak-slot-tabs" hidden>
-        <button class="tweak-slot-tab is-active" type="button" data-slot="0">Insert Slot 1</button>
-        <button class="tweak-slot-tab" type="button" data-slot="1">Insert Slot 2</button>
+      <div id="tweak-slot-tabs" class="tweak-slot-tabs" role="tablist" aria-label="Strip Plugin Chain">
+        <button class="tweak-slot-tab is-active" type="button" data-slot="-1">Instrument</button>
+        <button class="tweak-slot-tab" type="button" data-slot="0">FX 1</button>
+        <button class="tweak-slot-tab" type="button" data-slot="1">FX 2</button>
       </div>
 
       <div class="tweak-current-bar">
