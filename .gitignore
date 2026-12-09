@@ -2,6 +2,7 @@
 build/
 cmake-build-*/
 out/
+recordings/
 
 # macOS / Xcode
 .DS_Store
