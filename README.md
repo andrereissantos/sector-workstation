@@ -146,6 +146,8 @@ Install whichever licensed instruments and effects you own (for example, Arturia
 sector-workstation/
 ├── CMakeLists.txt              # C++20 + JUCE 8.0.11 FetchContent + BinaryData UI assets
 ├── SPEC.md                     # Detailed technical architecture specification
+├── docs/
+│   └── MIDI_HARDWARE_MAPPINGS.md # Live-verified Arturia KeyLab 88 MkII & hardware MIDI/SysEx reference
 ├── assets/icon.png             # Custom macOS 1024x1024 app icon (compiled to Icon.icns)
 ├── config/default_rig.json     # Persisted rig settings & Base64 AU/VST3 plugin states
 ├── include/                    # Clean C++20 interfaces & lock-free real-time contracts
