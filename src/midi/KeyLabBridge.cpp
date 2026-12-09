@@ -431,7 +431,7 @@ void KeyLabBridge::handleDawPortMessage(const juce::MidiMessage& msg) {
             n == kDawSelectMasterC || n == kDawSelectMasterD ||
             n == kDawCommandRead;
         if (isSelectBtn) {
-            selectResyncCountdown_.store(2, std::memory_order_release);
+            selectResyncCountdown_.store(4, std::memory_order_release);
         }
         if (isRelease) {
             if (n >= kDawSelectBaseA && n <= kDawSelectMaxA) {
@@ -731,7 +731,15 @@ void KeyLabBridge::timerCallback() {
     }
 
     // Re-assert all 9 Select RGB LEDs right after physical KeyLab Select button press/release
-    // so internal KeyLab MCU firmware never turns off simultaneously armed strips in MULTI mode.
+    // or whenever Single <-> Multi mode toggles, so every button reflects its exact UI hue.
+    const bool multiLayer = telemetry_.multiLayerMode.load(std::memory_order_relaxed);
+    if (multiLayer != lastMultiLayerState_) {
+        lastMultiLayerState_ = multiLayer;
+        for (size_t i = 0; i <= kLedSlotSelectMaster; ++i) {
+            ledCacheValid_[i] = false;
+        }
+    }
+
     int resyncTicks = selectResyncCountdown_.load(std::memory_order_acquire);
     if (resyncTicks > 0) {
         if (selectResyncCountdown_.compare_exchange_strong(resyncTicks, resyncTicks - 1, std::memory_order_acq_rel)) {
@@ -755,26 +763,27 @@ void KeyLabBridge::timerCallback() {
         }
     };
 
-    // Select 1..8 LEDs (0x22..0x29): 1:1 mirror of on-screen armed/monitoring state + exact tile RGB color.
-    // ON = full vivid strip color; OFF = cleanly off (0, 0, 0).
+    // Select 1..8 LEDs (0x22..0x29):
+    // Consistent in BOTH Single and Multi modes:
+    // - ON (armed / monitoring): full bright UI channel color
+    // - OFF (unarmed): faded version of the exact same UI channel color
     for (size_t i = 0; i < static_cast<size_t>(kNumStrips); ++i) {
         const bool activeOrArmed =
             telemetry_.strips[i].armed.load(std::memory_order_relaxed) ||
             telemetry_.strips[i].inputMonitoring.load(std::memory_order_relaxed);
         const RgbColor color = activeOrArmed
             ? kStripKeyLabColors[i]
-            : RgbColor{0x00, 0x00, 0x00};
+            : kStripKeyLabFadedColors[i];
         trySendLed(kLedSlotSelectBase + i,
                    static_cast<uint8_t>(kLedSelectBase + i),
                    color);
     }
 
     // Select 9 / Master / Multi LED (0x2A) + DAW Command Center "Read" LED (MCU 0x4A):
-    // Bright when MULTI mode is ON, cleanly OFF when Single mode.
-    const bool multiLayer = telemetry_.multiLayerMode.load(std::memory_order_relaxed);
+    // Bright when MULTI mode is ON, faded cyan when Single mode.
     const RgbColor masterColor = multiLayer
         ? RgbColor{0x0A, 0x1F, 0x1F}
-        : RgbColor{0x00, 0x00, 0x00};
+        : RgbColor{0x02, 0x05, 0x05};
     const bool masterWasValid = ledCacheValid_[kLedSlotSelectMaster];
     const bool masterChanged = !masterWasValid || !(ledCache_[kLedSlotSelectMaster] == masterColor);
     if (masterChanged && sentThisTick < kMaxLedSysExPerTick) {

@@ -53,15 +53,28 @@ struct RgbColor {
 };
 
 // Canonical physical KeyLab Select button RGB colors (0x00..0x1F) matching the 8 UI sound tiles
+// Bright (ON / armed) palette:
 inline constexpr std::array<RgbColor, kNumStrips> kStripKeyLabColors = {{
-    {0x1F, 0x15, 0x00}, // Strip 1: Warm Gold (#F59E0B) - Grand Piano
+    {0x1F, 0x14, 0x00}, // Strip 1: Warm Gold (#F59E0B) - Grand Piano
     {0x00, 0x1A, 0x1F}, // Strip 2: Electric Cyan (#06B6D4) - Electric Piano
-    {0x16, 0x04, 0x1F}, // Strip 3: Royal Violet (#A855F7) - Strings / Pad
-    {0x1F, 0x0B, 0x00}, // Strip 4: Tangerine Orange (#F97316) - Organ / Keys
-    {0x00, 0x1F, 0x0E}, // Strip 5: Emerald Mint (#10B981) - Bass / Lead Synth
-    {0x1F, 0x03, 0x12}, // Strip 6: Magenta Pink (#EC4899) - Modern Synth
-    {0x04, 0x0F, 0x1F}, // Strip 7: Sky Blue (#3B82F6) - Vocal Mic (In 1)
-    {0x1F, 0x03, 0x03}  // Strip 8: Crimson Red (#EF4444) - Guitar/Bass Hi-Z (In 2)
+    {0x17, 0x02, 0x1F}, // Strip 3: Royal Violet (#A855F7) - Strings / Pad
+    {0x1F, 0x09, 0x00}, // Strip 4: Tangerine Orange (#F97316) - Organ / Keys
+    {0x00, 0x1F, 0x0C}, // Strip 5: Emerald Mint (#10B981) - Bass / Lead Synth
+    {0x1F, 0x01, 0x12}, // Strip 6: Magenta Pink (#EC4899) - Modern Synth
+    {0x02, 0x0C, 0x1F}, // Strip 7: Sky Blue (#3B82F6) - Vocal Mic (In 1)
+    {0x1F, 0x00, 0x00}  // Strip 8: Crimson Red (#EF4444) - Guitar/Bass Hi-Z (In 2)
+}};
+
+// Hue-accurate faded (OFF / unarmed) palette (~22% intensity, preserving exact UI channel hue):
+inline constexpr std::array<RgbColor, kNumStrips> kStripKeyLabFadedColors = {{
+    {0x07, 0x04, 0x00}, // Strip 1: Faded Warm Gold
+    {0x00, 0x05, 0x07}, // Strip 2: Faded Electric Cyan
+    {0x05, 0x00, 0x07}, // Strip 3: Faded Royal Violet
+    {0x07, 0x02, 0x00}, // Strip 4: Faded Tangerine Orange
+    {0x00, 0x07, 0x02}, // Strip 5: Faded Emerald Mint
+    {0x07, 0x00, 0x04}, // Strip 6: Faded Magenta Pink
+    {0x00, 0x03, 0x08}, // Strip 7: Faded Sky Blue
+    {0x07, 0x00, 0x00}  // Strip 8: Faded Crimson Red
 }};
 
 inline constexpr std::array<const char*, kNumStrips> kStripHexColors = {{

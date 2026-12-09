@@ -88,6 +88,7 @@ private:
     int64_t lastStopPressMs_ = 0;
     uint32_t timerTickCount_ = 0;
     bool postBootResyncDone_ = false;
+    bool lastMultiLayerState_ = false;
     std::atomic<int> selectResyncCountdown_{0};
     // Tracks currently held physical Select 1..6 buttons for chorded Hold+Tap MULTI layering
     std::array<bool, kNumInstrumentStrips> heldSelectButtons_{};
