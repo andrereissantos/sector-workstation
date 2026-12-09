@@ -169,16 +169,14 @@ button:focus-visible,
 }
 
 /* ==========================================================================
-   TOP PERFORMANCE HEADER - APPLE LIQUID GLASS BAR
+   TOP PERFORMANCE HEADER - 2-ROW APPLE LIQUID GLASS COMMAND DECK
    ========================================================================== */
 
 .top-header {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 9px 13px;
-  min-height: 74px;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 14px;
   background: var(--glass-surface-elevated);
   -webkit-backdrop-filter: blur(26px) saturate(190%) brightness(1.06);
   backdrop-filter: blur(26px) saturate(190%) brightness(1.06);
@@ -188,11 +186,26 @@ button:focus-visible,
   flex-shrink: 0;
 }
 
+.header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+}
+
+.header-row-bottom {
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.09);
+}
+
 .header-brand-group {
   display: flex;
   align-items: center;
   gap: 10px;
   min-width: 0;
+  flex: 1 1 auto;
 }
 
 .brand-badge {
@@ -248,14 +261,15 @@ button:focus-visible,
   display: flex;
   flex-direction: column;
   gap: 4px;
-  flex-shrink: 0;
+  min-width: 0;
+  flex-shrink: 1;
 }
 
 .hw-pill {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 2.5px 9px;
+  padding: 2.5px 10px;
   border-radius: var(--radius-pill);
   background: rgba(5, 8, 14, 0.56);
   border: 1px solid rgba(255, 255, 255, 0.13);
@@ -266,6 +280,16 @@ button:focus-visible,
   font-weight: 700;
   letter-spacing: 0.05em;
   color: var(--text-secondary);
+  max-width: 220px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pill-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .pill-dot {
@@ -307,8 +331,8 @@ button:focus-visible,
 
 .oled-bezel {
   position: relative;
-  width: 148px;
-  padding: 4.5px 9px;
+  width: 174px;
+  padding: 5px 10px;
   border-radius: 9px;
   background: radial-gradient(circle at 50% 35%, #0B2538 0%, #030A11 100%);
   border: 1px solid rgba(56, 189, 248, 0.34);
@@ -502,31 +526,47 @@ button:focus-visible,
     0 0 16px rgba(34, 211, 238, 0.38);
 }
 
-/* 4 Quick-Scene Liquid Glass Capsule Presets */
-.header-scenes-group {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 5px;
+/* 4 Quick-Scene Liquid Glass Capsule Presets (Row 2 Left - Full Labels) */
+.header-scenes-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   flex: 1 1 auto;
-  max-width: 320px;
+  min-width: 0;
+}
+
+.scenes-kicker {
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.header-scenes-group {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .btn-scene {
-  height: 27px;
-  padding: 0 10px;
+  height: 36px;
+  padding: 0 13px;
   border-radius: var(--radius-pill);
   background: var(--glass-btn);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  box-shadow: var(--glass-control-shadow);
   display: flex;
   align-items: center;
-  gap: 6px;
-  font-size: 11px;
+  justify-content: center;
+  gap: 7px;
+  font-size: 12px;
   font-weight: 700;
   color: var(--text-secondary);
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  flex: 0 1 auto;
   transition: all 0.15s ease;
 }
 
@@ -749,7 +789,7 @@ button:focus-visible,
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   grid-template-rows: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  gap: 9px;
 }
 
 .strip-tile {
@@ -759,8 +799,9 @@ button:focus-visible,
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  padding: 11px 12px;
-  border-radius: var(--radius-lg);
+  gap: 5px;
+  padding: 8px 10px;
+  border-radius: 18px;
   background: var(--glass-surface);
   -webkit-backdrop-filter: blur(22px) saturate(180%) brightness(1.04);
   backdrop-filter: blur(22px) saturate(180%) brightness(1.04);
@@ -1797,27 +1838,36 @@ button:focus-visible,
   }
 
   .top-header {
-    min-height: 64px;
-    padding: 6px 10px;
-    gap: 8px;
+    padding: 7px 10px;
+    gap: 6px;
+  }
+
+  .header-row-bottom {
+    padding-top: 6px;
   }
 
   .oled-bezel {
-    width: 132px;
+    width: 152px;
+  }
+
+  .btn-scene {
+    height: 31px;
+    padding: 0 10px;
+    font-size: 11px;
   }
 
   .strip-tile {
-    padding: 8px 9px;
+    padding: 7px 8px;
   }
 
   .strip-name {
-    font-size: 12.5px;
+    font-size: 12px;
   }
 
   .btn-arm,
   .btn-mon,
   .btn-ms {
-    height: 28px;
+    height: 27px;
   }
 
   .btn-tweak {
@@ -1826,11 +1876,11 @@ button:focus-visible,
   }
 
   .piano-keys {
-    height: 66px;
+    height: 64px;
   }
 
   .split-zones-lane {
-    height: 22px;
+    height: 21px;
   }
 }
 
