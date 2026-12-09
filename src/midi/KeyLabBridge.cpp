@@ -17,7 +17,7 @@ constexpr std::array<int, kNumStrips> kFactoryFaderCcs = {73, 75, 79, 72, 80, 81
 constexpr int64_t kBootSplashDurationMs = 1500;
 constexpr int64_t kDoubleStopPanicWindowMs = 450;
 constexpr uint32_t kReconnectCheckIntervalTicks = 45; // ~1.5 s at 30 Hz
-constexpr int kMaxLedSysExPerTick = 3; // Pace SysEx bursts so KeyLab RX buffer never overflows
+constexpr int kMaxLedSysExPerTick = 2; // Pace SysEx bursts cleanly across MIDI + DAW ports
 
 // DAW port note numbers (Mackie Control / Arturia KeyLab MkII DAW mapping)
 constexpr int kDawRecBase = 0x00;    // 0..7
@@ -873,12 +873,14 @@ void KeyLabBridge::sendRawSysExToKeyLab(const uint8_t* data, size_t numBytes) {
         return;
     }
     const juce::MidiMessage msg(data, static_cast<int>(numBytes));
-    // Send strictly to DAW output when available (fallback to MIDI output) to avoid
-    // duplicate SysEx collisions inside KeyLab's MCU RX queue.
+    // On Arturia KeyLab 88 MkII over macOS CoreMIDI, Arturia proprietary SysEx
+    // (02 00 16 RGB LEDs and 04 00 60 LCD) is processed on KeyLab mkII 88 MIDI
+    // as well as KeyLab mkII 88 DAW depending on active mode; send paced SysEx to both.
+    if (midiOutput_ != nullptr) {
+        midiOutput_->sendMessageNow(msg);
+    }
     if (dawOutput_ != nullptr) {
         dawOutput_->sendMessageNow(msg);
-    } else if (midiOutput_ != nullptr) {
-        midiOutput_->sendMessageNow(msg);
     }
 }
 
