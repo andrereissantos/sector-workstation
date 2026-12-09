@@ -569,31 +569,35 @@ bool AudioEngine::initialise(const juce::File& projectRootDir) {
         [this](int stripIdx) { return getStripDisplayName(stripIdx); });
 
     keyLabBridge_->manager().setProfilePreference(appSettings_.midiProfilePreference);
-    if (!appSettings_.midiLearnBindings.empty()) {
-        keyLabBridge_->manager().getLearnMap().setAllBindings(appSettings_.midiLearnBindings);
+    for (const auto& b : appSettings_.midiLearnBindings) {
+        keyLabBridge_->manager().getLearnMap().addOrReplaceMapping(b);
     }
     keyLabBridge_->manager().setHostActionCallback([this](midi::HostActionType action, int delta) {
         switch (action) {
-            case midi::HostActionType::PrevRig:
+            case midi::HostActionType::RigPrev:
                 switchRigByStep(-1);
                 break;
-            case midi::HostActionType::NextRig:
+            case midi::HostActionType::RigNext:
                 switchRigByStep(1);
                 break;
-            case midi::HostActionType::BankEncoderDelta:
+            case midi::HostActionType::RigSelectDelta:
                 if (delta != 0) switchRigByStep(delta > 0 ? 1 : -1);
                 break;
-            case midi::HostActionType::ConfirmRigSelection:
+            case midi::HostActionType::RigConfirm:
                 saveCurrentRigToDisk();
                 if (onStateChanged_) onStateChanged_();
                 break;
+            case midi::HostActionType::Panic:
+                triggerPanic();
+                break;
+            case midi::HostActionType::ToggleViewSetup:
             case midi::HostActionType::None:
                 break;
         }
     });
     keyLabBridge_->manager().setLearnCapturedCallback([this](const midi::MidiLearnBinding&) {
         if (keyLabBridge_) {
-            appSettings_.midiLearnBindings = keyLabBridge_->manager().getLearnMap().getAllBindings();
+            appSettings_.midiLearnBindings = keyLabBridge_->manager().getLearnMap().getMappings();
             config::saveAppSettingsToFile(appSettings_, settingsFile_);
         }
         if (onStateChanged_) onStateChanged_();
@@ -1557,9 +1561,34 @@ void AudioEngine::refreshMidiDevices() {
 }
 
 void AudioEngine::startMidiLearn(ControlCommandType action, int targetIndex) {
-    if (keyLabBridge_) {
-        keyLabBridge_->manager().getLearnMap().startLearn(action, targetIndex);
+    if (!keyLabBridge_) return;
+    midi::MidiLearnAction learnAction = midi::MidiLearnAction::MasterGain;
+    midi::MidiLearnMode learnMode = midi::MidiLearnMode::Continuous;
+    switch (action) {
+        case ControlCommandType::SetStripGain:      learnAction = midi::MidiLearnAction::StripGain; learnMode = midi::MidiLearnMode::Continuous; break;
+        case ControlCommandType::SetStripPan:       learnAction = midi::MidiLearnAction::StripPan; learnMode = midi::MidiLearnMode::Continuous; break;
+        case ControlCommandType::SetStripMute:      learnAction = midi::MidiLearnAction::StripMute; learnMode = midi::MidiLearnMode::Toggle; break;
+        case ControlCommandType::SetStripSolo:      learnAction = midi::MidiLearnAction::StripSolo; learnMode = midi::MidiLearnMode::Toggle; break;
+        case ControlCommandType::SetStripArmed:     learnAction = midi::MidiLearnAction::StripArm; learnMode = midi::MidiLearnMode::Toggle; break;
+        case ControlCommandType::SetStripMonitoring:learnAction = midi::MidiLearnAction::StripMonitor; learnMode = midi::MidiLearnMode::Toggle; break;
+        case ControlCommandType::SetMasterGain:     learnAction = midi::MidiLearnAction::MasterGain; learnMode = midi::MidiLearnMode::Continuous; break;
+        case ControlCommandType::SetMultiLayerMode: learnAction = midi::MidiLearnAction::MultiLayer; learnMode = midi::MidiLearnMode::Toggle; break;
+        case ControlCommandType::SetTransportPlay:  learnAction = midi::MidiLearnAction::TransportPlay; learnMode = midi::MidiLearnMode::Toggle; break;
+        case ControlCommandType::SetTransportStop:  learnAction = midi::MidiLearnAction::TransportStop; learnMode = midi::MidiLearnMode::Momentary; break;
+        case ControlCommandType::SetTransportRecord:learnAction = midi::MidiLearnAction::TransportRecord; learnMode = midi::MidiLearnMode::Toggle; break;
+        case ControlCommandType::SetLoopEnabled:    learnAction = midi::MidiLearnAction::TransportLoop; learnMode = midi::MidiLearnMode::Toggle; break;
+        case ControlCommandType::SetMetronomeEnabled:learnAction = midi::MidiLearnAction::TransportMetronome; learnMode = midi::MidiLearnMode::Toggle; break;
+        case ControlCommandType::TriggerLooperPad:  learnAction = midi::MidiLearnAction::LooperPadTrigger; learnMode = midi::MidiLearnMode::Momentary; break;
+        case ControlCommandType::ClearLooperPad:    learnAction = midi::MidiLearnAction::LooperPadClear; learnMode = midi::MidiLearnMode::Momentary; break;
+        case ControlCommandType::SelectActiveStrip: learnAction = midi::MidiLearnAction::StripSelect; learnMode = midi::MidiLearnMode::Momentary; break;
+        case ControlCommandType::TriggerPanic:      learnAction = midi::MidiLearnAction::Panic; learnMode = midi::MidiLearnMode::Momentary; break;
+        case ControlCommandType::SetStripKeyZone:
+        case ControlCommandType::SetBpm:
+        case ControlCommandType::SetPadLengthBars:
+            learnAction = midi::MidiLearnAction::None;
+            break;
     }
+    keyLabBridge_->manager().getLearnMap().startLearn(learnAction, targetIndex, learnMode);
 }
 
 void AudioEngine::cancelMidiLearn() {
@@ -1569,10 +1598,14 @@ void AudioEngine::cancelMidiLearn() {
 }
 
 bool AudioEngine::removeMidiLearnBinding(int index) {
-    if (!keyLabBridge_) return false;
-    const bool ok = keyLabBridge_->manager().getLearnMap().removeBindingAt(index);
+    if (!keyLabBridge_ || index < 0) return false;
+    auto& learnMap = keyLabBridge_->manager().getLearnMap();
+    const auto mappings = learnMap.getMappings();
+    const auto idxU = static_cast<size_t>(index);
+    if (idxU >= mappings.size()) return false;
+    const bool ok = learnMap.removeMapping(mappings[idxU].id);
     if (ok) {
-        appSettings_.midiLearnBindings = keyLabBridge_->manager().getLearnMap().getAllBindings();
+        appSettings_.midiLearnBindings = learnMap.getMappings();
         config::saveAppSettingsToFile(appSettings_, settingsFile_);
     }
     return ok;

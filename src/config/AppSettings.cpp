@@ -50,12 +50,14 @@ juce::String serializeAppSettingsToJson(const AppSettings& settings) {
     juce::Array<juce::var> learnArr;
     for (const auto& b : settings.midiLearnBindings) {
         auto* obj = new juce::DynamicObject();
-        obj->setProperty("sourceType", static_cast<int>(b.sourceType));
-        obj->setProperty("channel", b.channel);
-        obj->setProperty("data1", b.data1);
-        obj->setProperty("targetAction", static_cast<int>(b.targetAction));
+        obj->setProperty("id", juce::String(b.id));
+        obj->setProperty("action", juce::String(b.action));
         obj->setProperty("targetIndex", b.targetIndex);
-        obj->setProperty("relativeMode", b.relativeMode);
+        obj->setProperty("channel", b.channel);
+        obj->setProperty("msgType", juce::String(b.msgType));
+        obj->setProperty("data1", b.data1);
+        obj->setProperty("mode", juce::String(b.mode));
+        obj->setProperty("label", juce::String(b.label));
         learnArr.add(juce::var(obj));
     }
     root->setProperty("midiLearnBindings", learnArr);
@@ -97,15 +99,19 @@ bool deserializeAppSettingsFromJson(const juce::String& jsonText, AppSettings& o
                 const auto* obj = entry.getDynamicObject();
                 if (obj == nullptr) continue;
                 midi::MidiLearnBinding b{};
-                b.sourceType = static_cast<midi::MidiLearnSourceType>(
-                    static_cast<int>(obj->getProperty("sourceType")));
-                b.channel = static_cast<int>(obj->getProperty("channel"));
-                b.data1 = static_cast<int>(obj->getProperty("data1"));
-                b.targetAction = static_cast<ControlCommandType>(
-                    static_cast<int>(obj->getProperty("targetAction")));
+                b.id = obj->getProperty("id").toString().toStdString();
+                b.action = obj->getProperty("action").toString().toStdString();
                 b.targetIndex = static_cast<int>(obj->getProperty("targetIndex"));
-                b.relativeMode = static_cast<bool>(obj->getProperty("relativeMode"));
-                result.midiLearnBindings.push_back(b);
+                b.channel = static_cast<int>(obj->getProperty("channel"));
+                b.msgType = obj->getProperty("msgType").toString().toStdString();
+                if (b.msgType.empty()) b.msgType = "cc";
+                b.data1 = static_cast<int>(obj->getProperty("data1"));
+                b.mode = obj->getProperty("mode").toString().toStdString();
+                if (b.mode.empty()) b.mode = "continuous";
+                b.label = obj->getProperty("label").toString().toStdString();
+                if (!b.action.empty()) {
+                    result.midiLearnBindings.push_back(std::move(b));
+                }
             }
         }
     }

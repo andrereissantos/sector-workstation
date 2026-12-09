@@ -134,7 +134,7 @@ private:
     config::RigBankManager rigBankManager_{};
     std::function<void()> onStateChanged_;
 
-    juce::AudioDeviceManager deviceManager_;
+    mutable juce::AudioDeviceManager deviceManager_;
     juce::AudioPluginFormatManager pluginFormatManager_;
     juce::KnownPluginList knownPlugins_;
     std::vector<std::string> discoveredPluginNames_;

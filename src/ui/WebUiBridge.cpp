@@ -576,12 +576,14 @@ juce::var MainComponent::buildSetupJsonObject() const {
     juce::Array<juce::var> learnArr;
     for (const auto& b : settings.midiLearnBindings) {
         auto* bObj = new juce::DynamicObject();
-        bObj->setProperty("sourceType", static_cast<int>(b.sourceType));
-        bObj->setProperty("channel", b.channel);
-        bObj->setProperty("data1", b.data1);
-        bObj->setProperty("targetAction", static_cast<int>(b.targetAction));
+        bObj->setProperty("id", juce::String(b.id));
+        bObj->setProperty("action", juce::String(b.action));
         bObj->setProperty("targetIndex", b.targetIndex);
-        bObj->setProperty("relativeMode", b.relativeMode);
+        bObj->setProperty("channel", b.channel);
+        bObj->setProperty("msgType", juce::String(b.msgType));
+        bObj->setProperty("data1", b.data1);
+        bObj->setProperty("mode", juce::String(b.mode));
+        bObj->setProperty("label", juce::String(b.label));
         learnArr.add(juce::var(bObj));
     }
     root->setProperty("midiLearnBindings", learnArr);

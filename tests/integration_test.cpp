@@ -687,7 +687,16 @@ void runMultiRigAndSettingsTests(int& failures) {
         const bool addedAu = config::addCustomPluginFolder(s.customAuFolders, "/Users/test/CustomAU");
         s.midiProfilePreference = "keylab_minilab";
         s.activeRigId = "song_one";
-        s.midiLearnBindings.push_back(MidiLearnBinding{MidiLearnSourceType::CC, 1, 74, ControlCommandType::SetMasterGain, 0, false});
+        MidiLearnBinding sampleBinding;
+        sampleBinding.id = "b1";
+        sampleBinding.action = "master_gain";
+        sampleBinding.targetIndex = 0;
+        sampleBinding.channel = 1;
+        sampleBinding.msgType = "cc";
+        sampleBinding.data1 = 74;
+        sampleBinding.mode = "continuous";
+        sampleBinding.label = "Ch 1 CC 74";
+        s.midiLearnBindings.push_back(sampleBinding);
 
         const juce::File settingsFile = tempDir.getChildFile("settings.json");
         config::AppSettings loaded;
