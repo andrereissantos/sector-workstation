@@ -224,4 +224,4 @@ Contributions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for build inst
 
 ## About the Author
 
-**Andre Santos** ([GitHub](https://github.com/andrereissantos)) is a software engineer, cloud/enterprise architect, and musician focused on building responsive, hardware-integrated audio tools and AI-driven engineering workflows. Sector Workstation combines C++20/JUCE 8 real-time audio engineering with practical live-performance ergonomics for stage and studio setups.
+**Andre Santos** ([GitHub](https://github.com/andrereissantos)) is a cloud/enterprise architect and musician focused on building responsive, hardware-integrated audio tools and AI-driven engineering workflows. Sector Workstation combines C++20/JUCE 8 real-time audio engineering with practical live-performance ergonomics for stage and studio setups.
