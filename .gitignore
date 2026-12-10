@@ -17,3 +17,8 @@ xcuserdata/
 *.app
 .cache/
 compile_commands.json
+
+# Local runtime user settings and song banks (keep *.example.json templates)
+config/settings.json
+config/rigs/*.json
+!config/rigs/*.example.json

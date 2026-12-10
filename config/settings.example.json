@@ -1,0 +1,25 @@
+{
+  "customAuFolders": [
+    "/Library/Audio/Plug-Ins/Components"
+  ],
+  "customVst3Folders": [
+    "/Library/Audio/Plug-Ins/VST3"
+  ],
+  "midiProfilePreference": "auto",
+  "activeRigId": "default_rig",
+  "setlistOrder": [
+    "default_rig"
+  ],
+  "midiLearnBindings": [
+    {
+      "id": "example_strip0_gain",
+      "action": "strip_gain",
+      "targetIndex": 0,
+      "channel": 1,
+      "msgType": "cc",
+      "data1": 74,
+      "mode": "continuous",
+      "label": "Ch 1 CC 74"
+    }
+  ]
+}
