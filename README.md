@@ -6,6 +6,30 @@ It combines a lock-free 8-strip AudioUnit/VST3 audio graph, a synchronized 16-pa
 
 ---
 
+## Quick Visual Guide
+
+![Sector Workstation Perform View](assets/screenshot-perform.jpg)
+
+1. **Top Bar (Hardware Status, OLED Mirror & Global Actions):**
+   - **Status & OLED Mirror (Left):** Confirms active CoreAudio (`AUDIO: SCARLETT 2I2 USB`) and CoreMIDI (`KEYLAB: KEYLAB MKII 88 MIDI`) connections alongside a live mirror of the KeyLab's 2x16 display (active strip, key split, BPM, bar.beat, and Single `S` / Multi `M` mode).
+   - **Transport & Utilities (Right):** Play, Stop, Record, `LOOP` toggle, `LAYER` (Single vs. Multi-Layer mode), `SAVE` (persists rig & plugin blobs), `STEMS` (exports 24-bit WAV + `.mid`), `PERFORM` / `SETUP` view toggle, and the red `STOP / PANIC` button (`CC 123` + `CC 64 = 0`).
+2. **Performance Bar (Scenes, Song Banks & Clock):**
+   - **SCENES:** 1-click Quick-Scene presets (**Grand Piano**, **Piano + Strings**, **Funk Band**, **Guitar & Vocal Jam**).
+   - **Rig / Song Bank Switcher:** Pedalboard-style `<` / dropdown / `>` / `+ NEW` controls to switch saved song rigs live (also controllable from the KeyLab arrows and jog wheel).
+   - **Tempo & Metronome:** `TAP` tempo, `-` / `+` BPM dial, 4-dot visual beat indicator, and `CLICK` toggle.
+3. **8-Strip Hybrid Mixer Grid (Center-Left):**
+   - **Strips 1-6 (Virtual Instruments):** Color-coded cards (`Grand Piano`, `Electric Piano`, `Lush Strings`, `B-3 Organ`, `Wurli`, `Pigments Synth`) with stereo peak meters, volume faders (mapped to KeyLab Faders 1-6), `ARM`, `MON`, `M` (Mute), `S` (Solo), and **Tweak Sound** (opens the 3-tab `Instrument` / `FX 1` / `FX 2` picker and native plugin GUI).
+   - **Strips 7-8 (Live Hardware Inputs):** `Vocal Mic` (Focusrite In 1) and `Guitar / Bass` (Focusrite In 2) with `+FX` serial insert indicators, `MON` software input monitoring, `ARM`, `M`, `S`, and **Tweak Sound** (`FX 1` / `FX 2` inserts).
+4. **16-Pad Hybrid Looper & Master Bus (Right):**
+   - **LOOP PADS:** Select bar length (`1`, `2`, `4`, `8`, `16 BARS`). Pads `1-8 MIDI` record quantized MIDI loops tied to the active instrument strip; pads `9-16 AUD` record stereo audio loops from armed Focusrite inputs or master resample.
+   - **F9 MASTER BUS:** Master output fader (mapped to KeyLab Fader 9) with stereo peak meters.
+5. **88-Key Performance Deck (Bottom):**
+   - Full `A0-C8` interactive keyboard that illuminates played notes in real time, supports mouse/touch auditioning, and displays draggable colored split-zone bars (`Grand Piano (A0-C8)`) above the keys.
+6. **SETUP View (`SETUP` button in Top Bar):**
+   - Switch to **SETUP** to inspect detected Audio/MIDI hardware, choose controller profiles (`Auto`, `KeyLab 88 MkII`, `MiniLab`, `Generic`), add custom AU/VST3 scan folders, manage Rig Banks, and configure Generic MIDI Learn mappings.
+
+---
+
 ## Key Features
 
 - **Real-Time Low-Latency Full-Duplex Audio Engine:** Targets Focusrite/Scarlett USB interfaces at `48,000 Hz` and `128` samples (~2.67 ms nominal latency), dynamically adapting to connected input/output channel counts.
