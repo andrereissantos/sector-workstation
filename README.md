@@ -176,8 +176,22 @@ sector-workstation/
 
 ---
 
-## Roadmap
+## Architecture & Developer Documentation
 
-- **Multi-Controller MIDI Hardware Abstraction:** Refactor `KeyLabBridge` behind a pluggable controller profile interface to support additional MIDI keyboards and compact controllers (starting with the **Arturia KeyLab Mini / MiniLab** series, followed by generic MIDI Learn mappings).
-- **Multi-Rig Switcher:** Save and recall multiple named rig files in `config/` directly from the UI.
-- **Per-Strip FX Chain Browser:** Expand insert slots to Virtual Instrument strips as well as Audio Input strips.
+- [AGENTS.md](AGENTS.md) - Quick orientation, build/test commands, and real-time engineering rules.
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) - Directory layout, threading model, and lock-free data flow.
+- [docs/AUDIO_ENGINE.md](docs/AUDIO_ENGINE.md) - `AudioDeviceManager`, `AudioProcessorGraph` 8-strip topology, and AU/VST3 hosting.
+- [docs/MIDI_AND_CONTROLLERS.md](docs/MIDI_AND_CONTROLLERS.md) - Pluggable controller profiles (`KeyLab88Mk2`, `KeyLabMiniLab`, `Generic`) and `MidiLearnMap`.
+- [docs/MIDI_HARDWARE_MAPPINGS.md](docs/MIDI_HARDWARE_MAPPINGS.md) - Raw Arturia KeyLab 88 MkII MIDI, DAW/MCU/HUI, and SysEx byte tables.
+- [docs/LOOPER_AND_CLOCK.md](docs/LOOPER_AND_CLOCK.md) - Sample-accurate clock, 16-pad hybrid looper, and WAV/MIDI stem export.
+- [docs/CONFIG_AND_RIGS.md](docs/CONFIG_AND_RIGS.md) - Rig presets, `RigBankManager` song banks, and `AppSettings`.
+- [docs/UI_AND_BRIDGE.md](docs/UI_AND_BRIDGE.md) - WKWebView bridge, `sectorAction` commands, and `PERFORM`/`SETUP` UI views.
+- [docs/TESTING_AND_BUILD.md](docs/TESTING_AND_BUILD.md) - CMake targets and test suites.
+
+---
+
+## Contributing & License
+
+Contributions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for build instructions and real-time audio guidelines.
+
+**Sector Workstation** is licensed under the **GNU General Public License v3.0 (GPLv3)** - see [LICENSE](LICENSE) for details. JUCE `8.0.11` is linked under the GPLv3 open-source license.
