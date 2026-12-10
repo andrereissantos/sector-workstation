@@ -219,3 +219,9 @@ sector-workstation/
 Contributions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for build instructions and real-time audio guidelines.
 
 **Sector Workstation** is licensed under the **GNU General Public License v3.0 (GPLv3)** - see [LICENSE](LICENSE) for details. JUCE `8.0.11` is linked under the GPLv3 open-source license.
+
+---
+
+## About the Author
+
+**Andre Santos** ([GitHub](https://github.com/andrereissantos)) is a software engineer, cloud/enterprise architect, and musician focused on building responsive, hardware-integrated audio tools and AI-driven engineering workflows. Sector Workstation combines C++20/JUCE 8 real-time audio engineering with practical live-performance ergonomics for stage and studio setups.
